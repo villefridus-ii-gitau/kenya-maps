@@ -1,0 +1,6 @@
+/artifacts/
+/bin/
+/data/
+/deploy/.env
+/deploy/secrets/
+*.log

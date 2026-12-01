@@ -1,0 +1,184 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"net/http"
+
+	maps "github.com/mwangigitau/kenya-maps"
+	"github.com/mwangigitau/kenya-maps/internal/httpx"
+)
+
+type valhallaRequest struct {
+	Locations      []maps.Point `json:"locations,omitempty"`
+	Sources        []maps.Point `json:"sources,omitempty"`
+	Targets        []maps.Point `json:"targets,omitempty"`
+	Shape          []maps.Point `json:"shape,omitempty"`
+	ShapeMatch     string       `json:"shape_match,omitempty"`
+	Costing        maps.Profile `json:"costing"`
+	Units          string       `json:"units"`
+	DirectionsType string       `json:"directions_type,omitempty"`
+	ShapeFormat    string       `json:"shape_format,omitempty"`
+	Verbose        *bool        `json:"verbose,omitempty"`
+	DateTime       *struct {
+		Type int `json:"type"`
+	} `json:"date_time,omitempty"`
+}
+
+type valhallaSummary struct {
+	Length *float64 `json:"length"`
+	Time   *float64 `json:"time"`
+}
+
+func (s valhallaSummary) travelTime() (maps.TravelTime, error) {
+	// Bound unexpected upstream values before rounding or converting to integers.
+	if s.Length == nil || s.Time == nil || !bounded(*s.Length, 100000) || !bounded(*s.Time, 30*24*3600) {
+		return maps.TravelTime{}, maps.ErrUnavailable
+	}
+	return maps.TravelTime{
+		DistanceMeters:  int64(math.Round(*s.Length * 1000)),
+		DurationSeconds: int64(math.Round(*s.Time)),
+	}, nil
+}
+
+func bounded(value, max float64) bool {
+	return value >= 0 && value <= max
+}
+
+type valhallaRoute struct {
+	Trip struct {
+		Summary valhallaSummary `json:"summary"`
+		Legs    []struct {
+			Summary   valhallaSummary `json:"summary"`
+			Shape     string          `json:"shape"`
+			Maneuvers []struct {
+				valhallaSummary
+				Instruction     string `json:"instruction"`
+				BeginShapeIndex int    `json:"begin_shape_index"`
+				EndShapeIndex   int    `json:"end_shape_index"`
+			} `json:"maneuvers"`
+		} `json:"legs"`
+	} `json:"trip"`
+}
+
+func (e *Engine) Route(ctx context.Context, input maps.RouteRequest) (maps.Route, error) {
+	request := valhallaRequest{
+		Locations: input.Waypoints, Costing: input.Profile,
+		Units: "kilometers", ShapeFormat: "polyline6", DirectionsType: "none",
+	}
+	if input.IncludeDirections {
+		request.DirectionsType = "instructions"
+	}
+	if input.DepartNow {
+		request.DateTime = &struct {
+			Type int `json:"type"`
+		}{Type: 0}
+	}
+	return e.findRoute(ctx, "route", request)
+}
+
+func (e *Engine) Match(ctx context.Context, input maps.MatchRequest) (maps.Route, error) {
+	return e.findRoute(ctx, "trace_route", valhallaRequest{
+		Shape: input.Trace, ShapeMatch: "map_snap", Costing: input.Profile,
+		Units: "kilometers", ShapeFormat: "polyline6", DirectionsType: "none",
+	})
+}
+
+func (e *Engine) findRoute(ctx context.Context, action string, request valhallaRequest) (maps.Route, error) {
+	var response valhallaRoute
+	if err := e.callValhalla(ctx, action, request, &response); err != nil {
+		return maps.Route{}, err
+	}
+	summary, err := response.Trip.Summary.travelTime()
+	if err != nil || len(response.Trip.Legs) == 0 {
+		return maps.Route{}, maps.ErrUnavailable
+	}
+	result := maps.Route{TravelTime: summary, Legs: make([]maps.Leg, 0, len(response.Trip.Legs))}
+	for _, leg := range response.Trip.Legs {
+		travel, err := leg.Summary.travelTime()
+		if err != nil || leg.Shape == "" {
+			return maps.Route{}, maps.ErrUnavailable
+		}
+		out := maps.Leg{TravelTime: travel, Shape: leg.Shape}
+		for _, maneuver := range leg.Maneuvers {
+			travel, err := maneuver.travelTime()
+			if err != nil || maneuver.BeginShapeIndex < 0 || maneuver.EndShapeIndex < maneuver.BeginShapeIndex {
+				return maps.Route{}, maps.ErrUnavailable
+			}
+			out.Maneuvers = append(out.Maneuvers, maps.Maneuver{
+				TravelTime: travel, Instruction: maneuver.Instruction,
+				BeginShapeIndex: maneuver.BeginShapeIndex, EndShapeIndex: maneuver.EndShapeIndex,
+			})
+		}
+		result.Legs = append(result.Legs, out)
+	}
+	return result, nil
+}
+
+func (e *Engine) Matrix(ctx context.Context, input maps.MatrixRequest) (maps.Matrix, error) {
+	verbose := false
+	request := valhallaRequest{
+		Sources: input.Sources, Targets: input.Targets, Costing: input.Profile,
+		Units: "kilometers", Verbose: &verbose,
+	}
+	var response struct {
+		Pairs struct {
+			Durations [][]*float64 `json:"durations"`
+			Distances [][]*float64 `json:"distances"`
+		} `json:"sources_to_targets"`
+	}
+	if err := e.callValhalla(ctx, "sources_to_targets", request, &response); err != nil {
+		return maps.Matrix{}, err
+	}
+	durations, distances := response.Pairs.Durations, response.Pairs.Distances
+	if len(durations) != len(input.Sources) || len(distances) != len(input.Sources) {
+		return maps.Matrix{}, maps.ErrUnavailable
+	}
+	result := maps.Matrix{Rows: make([][]*maps.TravelTime, len(input.Sources))}
+	for i := range durations {
+		if len(durations[i]) != len(input.Targets) || len(distances[i]) != len(input.Targets) {
+			return maps.Matrix{}, maps.ErrUnavailable
+		}
+		result.Rows[i] = make([]*maps.TravelTime, len(input.Targets))
+		for j, duration := range durations[i] {
+			distance := distances[i][j]
+			if duration == nil && distance == nil {
+				continue
+			}
+			travel, err := (valhallaSummary{Time: duration, Length: distance}).travelTime()
+			if err != nil {
+				return maps.Matrix{}, err
+			}
+			result.Rows[i][j] = &travel
+		}
+	}
+	return result, nil
+}
+
+func (e *Engine) callValhalla(ctx context.Context, action string, request valhallaRequest, output any) error {
+	if request.Costing == "" {
+		request.Costing = maps.Auto
+	}
+	status, raw, err := httpx.Request(ctx, e.http, e.valhalla, http.MethodPost, action, "", nil, request)
+	if err != nil {
+		return maps.ErrUnavailable
+	}
+	if status == http.StatusOK && json.Unmarshal(raw, output) == nil {
+		return nil
+	}
+	if status == http.StatusBadRequest {
+		var problem struct {
+			Code int `json:"error_code"`
+		}
+		if json.Unmarshal(raw, &problem) == nil {
+			switch problem.Code {
+			case 170, 171, 172, 441, 442, 443, 444:
+				return maps.ErrNoResult
+			case 150, 151, 152, 154:
+				return maps.ErrInvalidInput
+			}
+		}
+	}
+	return maps.ErrUnavailable
+}

@@ -1,10 +1,13 @@
 *
 !go.mod
 !*.go
+*_test.go
 !cmd
 !cmd/**
+cmd/**/*_test.go
 !internal
 !internal/**
+internal/**/*_test.go
 !deploy
 deploy/**
 !deploy/Dockerfile

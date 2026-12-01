@@ -32,6 +32,7 @@ func TestClientRejectsRedirectsAndOversizedResponses(t *testing.T) {
 		{"null response", func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, "null")
 		}},
+		{"misconfigured proxy path", http.NotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(test.handler)

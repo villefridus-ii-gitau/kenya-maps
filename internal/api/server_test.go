@@ -123,6 +123,7 @@ func TestAuthenticationAndValidation(t *testing.T) {
 		{"too large", token, "application/json", strings.Repeat(" ", 33<<10), 413},
 		{"unknown field", token, "application/json", `{"waypoints":[{"lat":0,"lon":0},{"lat":1,"lon":1}],"bogus":1}`, 400},
 		{"missing coordinates", token, "application/json", `{"waypoints":[{"lat":0},{"lat":1,"lon":1}]}`, 400},
+		{"unknown point field", token, "application/json", `{"waypoints":[{"lat":0,"lon":0,"alt":1},{"lat":1,"lon":1}]}`, 400},
 		{"trailing value", token, "application/json", `{"waypoints":[{"lat":0,"lon":0},{"lat":1,"lon":1}]} {}`, 400},
 		{"invalid profile", token, "application/json", `{"waypoints":[{"lat":0,"lon":0},{"lat":1,"lon":1}],"profile":"invalid"}`, 400},
 	}

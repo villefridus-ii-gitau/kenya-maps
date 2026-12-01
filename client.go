@@ -115,7 +115,13 @@ func call[T any](ctx context.Context, c *Client, method string, request any) (T,
 	case http.StatusUnauthorized, http.StatusForbidden:
 		err = ErrUnauthorized
 	case http.StatusNotFound:
-		err = ErrNoResult
+		err = ErrUnavailable
+		var problem struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(raw, &problem) == nil && problem.Code == "no_result" {
+			err = ErrNoResult
+		}
 	case http.StatusTooManyRequests:
 		err = ErrBusy
 	case http.StatusNotImplemented:

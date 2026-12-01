@@ -2,6 +2,7 @@
 package maps
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +47,9 @@ func (p *Point) UnmarshalJSON(data []byte) error {
 		Lat *float64 `json:"lat"`
 		Lon *float64 `json:"lon"`
 	}
-	if err := json.Unmarshal(data, &fields); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fields); err != nil {
 		return err
 	}
 	if fields.Lat == nil || fields.Lon == nil {

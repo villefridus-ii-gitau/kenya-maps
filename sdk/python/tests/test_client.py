@@ -1,0 +1,186 @@
+import http.server
+import json
+import os
+import tempfile
+import threading
+import unittest
+
+from kenya_maps import (
+    KENYA_BOUNDS,
+    BusyError,
+    InvalidInputError,
+    KenyaMapsClient,
+    NoResultError,
+    Point,
+    UnavailableError,
+    decode_polyline6,
+    haversine_meters,
+    load_token,
+    validate_endpoint,
+)
+
+TOKEN = "python-sdk-test-token-0123456789abcdefghijklmnop"
+
+
+class _StubHandler(http.server.BaseHTTPRequestHandler):
+    mode = "ok"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        return
+
+    def do_GET(self) -> None:
+        if self.path in ("/healthz", "/readyz"):
+            self.send_response(503 if self.mode == "down" else 204)
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            self._write_json(401, {"code": "unauthorized"})
+            return
+        if self.mode == "redirect":
+            self.send_response(307)
+            self.send_header("Location", "http://127.0.0.1:1/")
+            self.end_headers()
+            return
+        if self.mode == "oversize":
+            payload = b" " * ((2 << 20) + 64)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            try:
+                self.wfile.write(payload)
+            except OSError:
+                pass
+            return
+        if self.mode == "no_result":
+            self._write_json(404, {"code": "no_result"})
+            return
+        if self.mode == "busy":
+            self._write_json(429, {"code": "busy"})
+            return
+        if self.path == "/v1/route":
+            self._write_json(
+                200,
+                {
+                    "distance_meters": 2345,
+                    "duration_seconds": 166,
+                    "legs": [{"distance_meters": 2345, "duration_seconds": 166, "shape": "abc"}],
+                },
+            )
+            return
+        if self.path == "/v1/search":
+            self._write_json(
+                200,
+                [{"location": {"lat": -1.2647, "lon": 36.8019}, "name": "Westlands", "country_code": "KE"}],
+            )
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def _write_json(self, status: int, body: object) -> None:
+        raw = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+class KenyaMapsPythonSDKTest(unittest.TestCase):
+    def setUp(self) -> None:
+        _StubHandler.mode = "ok"
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StubHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = f"http://127.0.0.1:{self.port}"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_endpoint_policy(self) -> None:
+        self.assertEqual(validate_endpoint("https://maps.example.org/"), "https://maps.example.org")
+        self.assertEqual(validate_endpoint("http://127.0.0.1:8086"), "http://127.0.0.1:8086")
+        self.assertEqual(validate_endpoint("http://maps:8080", allow_private_http=True), "http://maps:8080")
+        for bad in (
+            "http://maps.example.org",
+            "http://maps:8080",
+            "https://user:pass@maps.example.org",
+            "https://maps.example.org?q=1",
+            "https://maps.example.org#frag",
+            "https://maps.example.org/a/../b",
+        ):
+            with self.assertRaises(InvalidInputError):
+                validate_endpoint(bad)
+        with self.assertRaises(InvalidInputError):
+            validate_endpoint("http://169.254.169.254", allow_private_http=True)
+        with self.assertRaises(InvalidInputError):
+            validate_endpoint("http://8.8.8.8:8080", allow_private_http=True)
+
+    def test_load_token_and_geometry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "token")
+            with open(path, "w", encoding="ascii") as handle:
+                handle.write(TOKEN + "\r\n")
+            self.assertEqual(load_token(token_file=path), TOKEN)
+            with self.assertRaises(InvalidInputError):
+                load_token(token=TOKEN, token_file=path)
+
+        nairobi = Point(-1.2921, 36.8219)
+        mombasa = Point(-4.0435, 39.6682)
+        dist = haversine_meters(nairobi, mombasa)
+        self.assertTrue(435_000 < dist < 445_000)
+
+        def enc(v: int) -> str:
+            u = (~(v << 1)) & 0xFFFFFFFF if v < 0 else (v << 1)
+            out = []
+            while u >= 0x20:
+                out.append(chr((0x20 | (u & 0x1F)) + 63))
+                u >>= 5
+            out.append(chr(u + 63))
+            return "".join(out)
+
+        encoded = enc(-1292100) + enc(36821900) + enc(5700) + enc(-4700)
+        pts = decode_polyline6(encoded)
+        self.assertEqual(len(pts), 2)
+        self.assertAlmostEqual(pts[0].lat, -1.2921, places=6)
+        self.assertAlmostEqual(pts[1].lon, 36.8172, places=6)
+
+    def test_client_round_trips_and_hardening(self) -> None:
+        client = KenyaMapsClient(self.base_url, TOKEN, timeout=2.0)
+        client.health()
+        client.ready()
+
+        route = client.route([Point(-1.2921, 36.8219), Point(-1.2647, 36.8019)], profile="auto")
+        self.assertEqual(route.distance_meters, 2345)
+
+        places = client.search("Westlands", bbox=KENYA_BOUNDS, lang="en", limit=5)
+        self.assertEqual(len(places), 1)
+        self.assertEqual(places[0].name, "Westlands")
+
+        _StubHandler.mode = "redirect"
+        with self.assertRaises(UnavailableError):
+            client.route([Point(-1.29, 36.82), Point(-1.26, 36.80)])
+
+        _StubHandler.mode = "oversize"
+        with self.assertRaises(UnavailableError):
+            client.route([Point(-1.29, 36.82), Point(-1.26, 36.80)])
+
+        _StubHandler.mode = "no_result"
+        with self.assertRaises(NoResultError):
+            client.route([Point(-1.29, 36.82), Point(-1.26, 36.80)])
+
+        _StubHandler.mode = "busy"
+        with self.assertRaises(BusyError):
+            client.route([Point(-1.29, 36.82), Point(-1.26, 36.80)])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,585 @@
+"""Typed, zero-dependency HTTP client for self-hosted Kenya Maps."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import math
+import os
+import re
+import ssl
+import stat
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, List, Optional, Sequence
+
+MAX_WAYPOINTS = 16
+MAX_MATRIX_PAIRS = 100
+MAX_TRACE_POINTS = 256
+MAX_PLACES = 10
+MAX_QUERY_BYTES = 480
+MAX_RAW_QUERY_BYTES = 512
+MIN_QUERY_RUNES = 2
+MIN_TOKEN_LENGTH = 32
+MAX_TOKEN_LENGTH = 256
+MAX_RESPONSE_BYTES = 2 << 20
+_MAX_POLYLINE_POINTS = 200_000
+_EARTH_RADIUS_METERS = 6_371_000.0
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_LANG_RE = re.compile(r"^[a-z]{2}$")
+_INTERNAL_SUFFIXES = (".internal", ".local", ".svc", ".cluster.local", ".lan", ".home.arpa")
+
+PROFILES = frozenset(("auto", "motorcycle", "motor_scooter", "truck", "bicycle", "pedestrian"))
+
+
+class MapsError(Exception):
+    """Base error raised by KenyaMapsClient."""
+
+    def __init__(self, message: str, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class InvalidInputError(MapsError):
+    pass
+
+
+class UnauthorizedError(MapsError):
+    pass
+
+
+class NoResultError(MapsError):
+    pass
+
+
+class BusyError(MapsError):
+    pass
+
+
+class NotConfiguredError(MapsError):
+    pass
+
+
+class UnavailableError(MapsError):
+    pass
+
+
+@dataclass(frozen=True)
+class Point:
+    lat: float
+    lon: float
+
+    def validate(self) -> None:
+        if (
+            not isinstance(self.lat, (int, float))
+            or not isinstance(self.lon, (int, float))
+            or isinstance(self.lat, bool)
+            or isinstance(self.lon, bool)
+            or not math.isfinite(self.lat)
+            or not math.isfinite(self.lon)
+            or not (-90.0 <= self.lat <= 90.0 and -180.0 <= self.lon <= 180.0)
+        ):
+            raise InvalidInputError("latitude or longitude outside WGS84 range")
+
+    def to_dict(self) -> dict[str, float]:
+        self.validate()
+        return {"lat": float(self.lat), "lon": float(self.lon)}
+
+
+@dataclass(frozen=True)
+class BoundingBox:
+    min_lon: float
+    min_lat: float
+    max_lon: float
+    max_lat: float
+
+    def validate(self) -> None:
+        vals = (self.min_lon, self.min_lat, self.max_lon, self.max_lat)
+        if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) for v in vals):
+            raise InvalidInputError("bounding box coordinates must be finite numbers")
+        if not (-90.0 <= self.min_lat < self.max_lat <= 90.0 and -180.0 <= self.min_lon < self.max_lon <= 180.0):
+            raise InvalidInputError("invalid bounding box range")
+
+    def to_dict(self) -> dict[str, float]:
+        self.validate()
+        return {
+            "min_lon": float(self.min_lon),
+            "min_lat": float(self.min_lat),
+            "max_lon": float(self.max_lon),
+            "max_lat": float(self.max_lat),
+        }
+
+
+KENYA_BOUNDS = BoundingBox(min_lon=33.90, min_lat=-4.72, max_lon=41.91, max_lat=5.51)
+
+
+@dataclass(frozen=True)
+class TravelTime:
+    distance_meters: int
+    duration_seconds: int
+
+
+@dataclass(frozen=True)
+class Maneuver:
+    distance_meters: int
+    duration_seconds: int
+    instruction: str
+    begin_shape_index: int
+    end_shape_index: int
+
+
+@dataclass(frozen=True)
+class Leg:
+    distance_meters: int
+    duration_seconds: int
+    shape: str
+    maneuvers: tuple[Maneuver, ...] = ()
+
+
+@dataclass(frozen=True)
+class Route:
+    distance_meters: int
+    duration_seconds: int
+    legs: tuple[Leg, ...]
+
+
+@dataclass(frozen=True)
+class Matrix:
+    rows: tuple[tuple[Optional[TravelTime], ...], ...]
+
+
+@dataclass(frozen=True)
+class Place:
+    location: Point
+    name: str
+    street: str = ""
+    house_number: str = ""
+    locality: str = ""
+    county: str = ""
+    region: str = ""
+    postcode: str = ""
+    country_code: str = ""
+    osm_type: str = ""
+    osm_id: int = 0
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_loopback_host(host: str) -> bool:
+    lower = host.lower()
+    if lower == "localhost" or lower.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(lower)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        return addr.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_private_or_internal_host(host: str) -> bool:
+    if _is_loopback_host(host):
+        return True
+    lower = host.lower().rstrip(".")
+    try:
+        addr = ipaddress.ip_address(lower)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        # Explicitly exclude link-local (169.254.0.0/16, fe80::/10) to block cloud IMDS SSRF.
+        if addr.is_link_local:
+            return False
+        if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT:
+            return True
+        return addr.is_private
+    except ValueError:
+        pass
+    if "." not in lower:
+        return bool(_DNS_LABEL_RE.match(lower))
+    return lower.endswith(_INTERNAL_SUFFIXES)
+
+
+def validate_endpoint(raw: str, allow_private_http: bool = False) -> str:
+    if not raw or raw.strip() != raw or _has_control_chars(raw) or "#" in raw:
+        raise InvalidInputError("invalid maps endpoint")
+    parsed = urllib.parse.urlsplit(raw)
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise InvalidInputError("invalid maps endpoint")
+    if parsed.query or parsed.fragment or raw.endswith("?"):
+        raise InvalidInputError("invalid maps endpoint")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise InvalidInputError("invalid maps endpoint port") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise InvalidInputError("invalid maps endpoint port")
+    if ".." in parsed.path.split("/"):
+        raise InvalidInputError("invalid maps endpoint path")
+
+    scheme = parsed.scheme.lower()
+    if scheme == "https":
+        return raw.rstrip("/")
+    if scheme == "http":
+        if _is_loopback_host(parsed.hostname):
+            return raw.rstrip("/")
+        if allow_private_http and _is_private_or_internal_host(parsed.hostname):
+            return raw.rstrip("/")
+        if allow_private_http:
+            raise InvalidInputError("maps plaintext HTTP endpoint must target loopback or a private/internal host")
+        raise InvalidInputError("maps endpoint requires HTTPS")
+    raise InvalidInputError("maps endpoint requires HTTPS")
+
+
+def validate_token(token: str) -> None:
+    if not (MIN_TOKEN_LENGTH <= len(token) <= MAX_TOKEN_LENGTH) or any(
+        ord(ch) < 0x21 or ord(ch) > 0x7E for ch in token
+    ):
+        raise InvalidInputError("maps token must contain 32 to 256 printable non-space ASCII characters")
+
+
+def load_token(token: str = "", token_file: str = "") -> str:
+    if token_file:
+        if token:
+            raise InvalidInputError("configure one maps token source")
+        try:
+            st = os.stat(token_file)
+            if not stat.S_ISREG(st.st_mode):
+                raise InvalidInputError("maps token file must be a regular file")
+            with open(token_file, "rb") as handle:
+                raw = handle.read(MAX_TOKEN_LENGTH + 3)
+        except OSError as exc:
+            raise InvalidInputError("cannot read maps token file") from exc
+        if len(raw) > MAX_TOKEN_LENGTH + 2:
+            raise InvalidInputError("cannot read maps token file")
+        token = raw.decode("ascii", errors="replace").rstrip("\r\n")
+    validate_token(token)
+    return token
+
+
+def haversine_meters(a: Point, b: Point) -> float:
+    a.validate()
+    b.validate()
+    to_rad = math.pi / 180.0
+    d_lat = (b.lat - a.lat) * to_rad
+    d_lon = (b.lon - a.lon) * to_rad
+    sin_lat = math.sin(d_lat / 2.0)
+    sin_lon = math.sin(d_lon / 2.0)
+    h = sin_lat * sin_lat + math.cos(a.lat * to_rad) * math.cos(b.lat * to_rad) * sin_lon * sin_lon
+    h = min(1.0, max(0.0, h))
+    return 2.0 * _EARTH_RADIUS_METERS * math.atan2(math.sqrt(h), math.sqrt(1.0 - h))
+
+
+def decode_polyline6(encoded: str) -> list[Point]:
+    if not encoded:
+        raise InvalidInputError("empty polyline")
+    points: list[Point] = []
+    lat = 0
+    lon = 0
+    idx = 0
+    length = len(encoded)
+
+    def next_signed() -> int:
+        nonlocal idx
+        result = 0
+        shift = 0
+        while idx < length:
+            if shift >= 60:
+                raise InvalidInputError("polyline varint overflow")
+            c = ord(encoded[idx]) - 63
+            if c < 0 or c > 0x3F:
+                raise InvalidInputError("invalid polyline character")
+            idx += 1
+            result |= (c & 0x1F) << shift
+            shift += 5
+            if c < 0x20:
+                return -((result >> 1) + 1) if (result & 1) else (result >> 1)
+        raise InvalidInputError("truncated polyline")
+
+    while idx < length:
+        if len(points) >= _MAX_POLYLINE_POINTS:
+            raise InvalidInputError("polyline exceeds maximum point count")
+        lat += next_signed()
+        lon += next_signed()
+        pt = Point(lat=lat / 1e6, lon=lon / 1e6)
+        pt.validate()
+        points.append(pt)
+    return points
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+class KenyaMapsClient:
+    """Thread-safe, zero-dependency HTTP client for Kenya Maps."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        timeout: float = 2.0,
+        allow_private_http: bool = False,
+        ssl_context: Optional[ssl.SSLContext] = None,
+    ) -> None:
+        self._base_url = validate_endpoint(base_url, allow_private_http=allow_private_http)
+        validate_token(token)
+        if not math.isfinite(timeout) or timeout <= 0 or timeout > 30.0:
+            raise InvalidInputError("maps timeout must be positive and at most 30 seconds")
+        self._token = token
+        self._timeout = timeout
+        if ssl_context is None:
+            ssl_context = ssl.create_default_context()
+            ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self._opener = urllib.request.build_opener(
+            _NoRedirectHandler(),
+            urllib.request.HTTPSHandler(context=ssl_context),
+        )
+
+    def health(self) -> None:
+        self._probe("healthz")
+
+    def ready(self) -> None:
+        self._probe("readyz")
+
+    def route(
+        self,
+        waypoints: Sequence[Point],
+        profile: Optional[str] = None,
+        include_directions: bool = False,
+        depart_now: bool = False,
+    ) -> Route:
+        if not (2 <= len(waypoints) <= MAX_WAYPOINTS):
+            raise InvalidInputError(f"expected 2 to {MAX_WAYPOINTS} waypoints")
+        if profile is not None and profile not in PROFILES:
+            raise InvalidInputError("unsupported routing profile")
+        payload: dict[str, Any] = {"waypoints": [p.to_dict() for p in waypoints]}
+        if profile:
+            payload["profile"] = profile
+        if include_directions:
+            payload["include_directions"] = True
+        if depart_now:
+            payload["depart_now"] = True
+        data = self._call("route", payload)
+        return self._parse_route(data)
+
+    def matrix(
+        self,
+        sources: Sequence[Point],
+        targets: Sequence[Point],
+        profile: Optional[str] = None,
+    ) -> Matrix:
+        if not sources or not targets or len(sources) * len(targets) > MAX_MATRIX_PAIRS:
+            raise InvalidInputError(f"matrix must contain 1 to {MAX_MATRIX_PAIRS} source-target pairs")
+        if profile is not None and profile not in PROFILES:
+            raise InvalidInputError("unsupported routing profile")
+        payload: dict[str, Any] = {
+            "sources": [p.to_dict() for p in sources],
+            "targets": [p.to_dict() for p in targets],
+        }
+        if profile:
+            payload["profile"] = profile
+        data = self._call("matrix", payload)
+        raw_rows = data.get("rows") if isinstance(data, dict) else None
+        if not isinstance(raw_rows, list):
+            raise UnavailableError("invalid matrix response")
+        rows = []
+        for row in raw_rows:
+            if not isinstance(row, list):
+                raise UnavailableError("invalid matrix response")
+            parsed_row: List[Optional[TravelTime]] = []
+            for cell in row:
+                if cell is None:
+                    parsed_row.append(None)
+                elif isinstance(cell, dict):
+                    parsed_row.append(
+                        TravelTime(
+                            distance_meters=int(cell["distance_meters"]),
+                            duration_seconds=int(cell["duration_seconds"]),
+                        )
+                    )
+                else:
+                    raise UnavailableError("invalid matrix cell")
+            rows.append(tuple(parsed_row))
+        return Matrix(rows=tuple(rows))
+
+    def match(self, trace: Sequence[Point], profile: Optional[str] = None) -> Route:
+        if not (2 <= len(trace) <= MAX_TRACE_POINTS):
+            raise InvalidInputError(f"expected 2 to {MAX_TRACE_POINTS} trace points")
+        if profile is not None and profile not in PROFILES:
+            raise InvalidInputError("unsupported routing profile")
+        payload: dict[str, Any] = {"trace": [p.to_dict() for p in trace]}
+        if profile:
+            payload["profile"] = profile
+        data = self._call("match", payload)
+        return self._parse_route(data)
+
+    def search(
+        self,
+        query: str,
+        near: Optional[Point] = None,
+        bbox: Optional[BoundingBox] = None,
+        lang: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> list[Place]:
+        if len(query.encode("utf-8")) > MAX_RAW_QUERY_BYTES or _has_control_chars(query):
+            raise InvalidInputError("invalid search text")
+        trimmed = query.strip()
+        if len(trimmed.encode("utf-8")) > MAX_QUERY_BYTES or len(trimmed) < MIN_QUERY_RUNES:
+            raise InvalidInputError("invalid search text")
+        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not (0 <= limit <= MAX_PLACES)):
+            raise InvalidInputError(f"limit must be 0 to {MAX_PLACES}")
+        if lang is not None and not _LANG_RE.match(lang):
+            raise InvalidInputError("lang must be a 2-letter lowercase ISO code")
+        payload: dict[str, Any] = {"query": query}
+        if near is not None:
+            payload["near"] = near.to_dict()
+        if bbox is not None:
+            payload["bbox"] = bbox.to_dict()
+        if lang is not None:
+            payload["lang"] = lang
+        if limit is not None:
+            payload["limit"] = limit
+        data = self._call("search", payload)
+        if not isinstance(data, list):
+            raise UnavailableError("invalid search response")
+        return [self._parse_place(item) for item in data]
+
+    def reverse(self, location: Point) -> Place:
+        data = self._call("reverse", location.to_dict())
+        return self._parse_place(data)
+
+    def _probe(self, path: str) -> None:
+        req = urllib.request.Request(
+            f"{self._base_url}/{path}",
+            method="GET",
+            headers={"Accept": "application/json", "User-Agent": "kenya-maps-python/1"},
+        )
+        try:
+            with self._opener.open(req, timeout=self._timeout) as resp:
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            raise UnavailableError(f"maps probe failed (HTTP {exc.code})", status=exc.code) from None
+        except OSError:
+            raise UnavailableError("maps transport failed") from None
+        if status != 204:
+            raise UnavailableError(f"maps probe failed (HTTP {status})", status=status)
+
+    def _call(self, method: str, payload: dict[str, Any]) -> Any:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self._base_url}/v1/{method}",
+            data=body,
+            method="POST",
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._token}",
+                "User-Agent": "kenya-maps-python/1",
+            },
+        )
+        status: int
+        raw: bytes
+        try:
+            with self._opener.open(req, timeout=self._timeout) as resp:
+                status = resp.status
+                raw = self._read_bounded(resp, status)
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            raw = self._read_bounded(exc, status)
+        except OSError:
+            raise UnavailableError("maps transport failed") from None
+
+        if status == 200:
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise UnavailableError("invalid maps response payload", status=status) from None
+            if parsed is None:
+                raise UnavailableError("invalid maps response payload", status=status)
+            return parsed
+        if status in (400, 413, 415):
+            raise InvalidInputError(f"invalid maps request (HTTP {status})", status=status)
+        if status in (401, 403):
+            raise UnauthorizedError(f"maps authorization failed (HTTP {status})", status=status)
+        if status == 404:
+            try:
+                problem = json.loads(raw.decode("utf-8"))
+                if isinstance(problem, dict) and problem.get("code") == "no_result":
+                    raise NoResultError("no map result (HTTP 404)", status=404)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+            raise UnavailableError("maps endpoint not found (HTTP 404)", status=404)
+        if status == 429:
+            raise BusyError("maps service busy (HTTP 429)", status=429)
+        if status == 501:
+            raise NotConfiguredError("maps capability is not configured (HTTP 501)", status=501)
+        raise UnavailableError(f"maps service unavailable (HTTP {status})", status=status)
+
+    @staticmethod
+    def _read_bounded(stream: Any, status: int) -> bytes:
+        header_len = stream.headers.get("Content-Length") if getattr(stream, "headers", None) else None
+        if header_len is not None:
+            try:
+                if int(header_len) > MAX_RESPONSE_BYTES:
+                    raise UnavailableError("maps response exceeds limits", status=status)
+            except ValueError:
+                pass
+        raw = stream.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise UnavailableError("maps response exceeds limits", status=status)
+        return raw
+
+    @staticmethod
+    def _parse_route(data: Any) -> Route:
+        if not isinstance(data, dict) or not isinstance(data.get("legs"), list):
+            raise UnavailableError("invalid route response")
+        legs = []
+        for raw_leg in data["legs"]:
+            maneuvers = tuple(
+                Maneuver(
+                    distance_meters=int(m["distance_meters"]),
+                    duration_seconds=int(m["duration_seconds"]),
+                    instruction=str(m.get("instruction", "")),
+                    begin_shape_index=int(m["begin_shape_index"]),
+                    end_shape_index=int(m["end_shape_index"]),
+                )
+                for m in raw_leg.get("maneuvers", [])
+            )
+            legs.append(
+                Leg(
+                    distance_meters=int(raw_leg["distance_meters"]),
+                    duration_seconds=int(raw_leg["duration_seconds"]),
+                    shape=str(raw_leg["shape"]),
+                    maneuvers=maneuvers,
+                )
+            )
+        return Route(
+            distance_meters=int(data["distance_meters"]),
+            duration_seconds=int(data["duration_seconds"]),
+            legs=tuple(legs),
+        )
+
+    @staticmethod
+    def _parse_place(data: Any) -> Place:
+        if not isinstance(data, dict) or not isinstance(data.get("location"), dict):
+            raise UnavailableError("invalid place response")
+        loc = data["location"]
+        return Place(
+            location=Point(lat=float(loc["lat"]), lon=float(loc["lon"])),
+            name=str(data.get("name", "")),
+            street=str(data.get("street", "")),
+            house_number=str(data.get("house_number", "")),
+            locality=str(data.get("locality", "")),
+            county=str(data.get("county", "")),
+            region=str(data.get("region", "")),
+            postcode=str(data.get("postcode", "")),
+            country_code=str(data.get("country_code", "")),
+            osm_type=str(data.get("osm_type", "")),
+            osm_id=int(data.get("osm_id", 0)),
+        )

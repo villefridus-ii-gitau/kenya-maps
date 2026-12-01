@@ -464,7 +464,9 @@ class KenyaMapsClient:
             with self._opener.open(req, timeout=self._timeout) as resp:
                 status = resp.status
         except urllib.error.HTTPError as exc:
-            raise UnavailableError(f"maps probe failed (HTTP {exc.code})", status=exc.code) from None
+            code = exc.code
+            exc.close()
+            raise UnavailableError(f"maps probe failed (HTTP {code})", status=code) from None
         except OSError:
             raise UnavailableError("maps transport failed") from None
         if status != 204:
@@ -491,7 +493,10 @@ class KenyaMapsClient:
                 raw = self._read_bounded(resp, status)
         except urllib.error.HTTPError as exc:
             status = exc.code
-            raw = self._read_bounded(exc, status)
+            try:
+                raw = self._read_bounded(exc, status)
+            finally:
+                exc.close()
         except OSError:
             raise UnavailableError("maps transport failed") from None
 

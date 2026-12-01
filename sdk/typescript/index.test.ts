@@ -30,7 +30,11 @@ test('endpoint policy enforces HTTPS and blocks IMDS/public HTTP', () => {
     assert.throws(() => validateEndpoint(bad, false), KenyaMapsError);
   }
   assert.throws(() => validateEndpoint('http://169.254.169.254', true), KenyaMapsError);
+  assert.throws(() => validateEndpoint('http://[::ffff:169.254.169.254]', true), KenyaMapsError);
+  assert.throws(() => validateEndpoint('http://[::ffff:8.8.8.8]:8080', true), KenyaMapsError);
   assert.throws(() => validateEndpoint('http://8.8.8.8:8080', true), KenyaMapsError);
+  assert.equal(validateEndpoint('http://[::ffff:127.0.0.1]:8086').protocol, 'http:');
+  assert.equal(validateEndpoint('http://[::ffff:10.0.0.5]:8086', true).protocol, 'http:');
   assert.equal(validateMapStyleURL('https://maps.example.org/basemaps/r1/style.json')?.origin, 'https://maps.example.org');
   assert.equal(validateMapStyleURL('http://maps.example.org/style.json'), undefined);
 });

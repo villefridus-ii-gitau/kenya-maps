@@ -136,26 +136,48 @@ function isControlChar(str: string): boolean {
   return false;
 }
 
-function isLoopbackHost(host: string): boolean {
-  const lower = host.toLowerCase();
-  if (lower === 'localhost' || lower.endsWith('.localhost')) return true;
-  if (lower === '::1' || lower === '[::1]') return true;
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+function unmapIPv4FromIPv6(bare: string): [number, number, number, number] | undefined {
+  // Node WHATWG URL normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1.
+  const hexMatch = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(bare);
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1], 16);
+    const lo = parseInt(hexMatch[2], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  const dottedMatch = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(bare);
+  if (dottedMatch) {
+    const octets = dottedMatch.slice(1).map(Number);
+    if (octets.every((n) => n >= 0 && n <= 255)) {
+      return [octets[0], octets[1], octets[2], octets[3]];
+    }
+  }
+  return undefined;
+}
+
+function parseIPv4(bare: string): [number, number, number, number] | undefined {
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare);
   if (ipv4) {
     const octets = ipv4.slice(1).map(Number);
-    if (octets.every((n) => n >= 0 && n <= 255) && octets[0] === 127) return true;
+    if (octets.every((n) => n >= 0 && n <= 255)) {
+      return [octets[0], octets[1], octets[2], octets[3]];
+    }
   }
-  return false;
+  return unmapIPv4FromIPv6(bare);
+}
+
+function isLoopbackHost(host: string): boolean {
+  const bare = (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host).toLowerCase();
+  if (bare === 'localhost' || bare.endsWith('.localhost') || bare === '::1') return true;
+  const ipv4 = parseIPv4(bare);
+  return ipv4 !== undefined && ipv4[0] === 127;
 }
 
 function isPrivateOrInternalHost(host: string): boolean {
   if (isLoopbackHost(host)) return true;
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  const lower = bare.toLowerCase().replace(/\.$/, '');
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  const bare = (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host).toLowerCase().replace(/\.$/, '');
+  const ipv4 = parseIPv4(bare);
   if (ipv4) {
-    const [a, b, c, d] = ipv4.slice(1).map(Number);
-    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+    const [a, b] = ipv4;
     // RFC 1918 and CGNAT 100.64.0.0/10; explicitly excludes link-local 169.254.0.0/16 (IMDS).
     if (a === 10) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
@@ -163,14 +185,14 @@ function isPrivateOrInternalHost(host: string): boolean {
     if (a === 100 && b >= 64 && b <= 127) return true;
     return false;
   }
-  if (lower.includes(':')) {
-    // IPv6 ULA fc00::/7; excludes fe80::/10 link-local.
-    return /^f[cd][0-9a-f]{2}:/i.test(lower);
+  if (bare.includes(':')) {
+    // IPv6 ULA fc00::/7; excludes fe80::/10 link-local and ::ffff: mapped public IPs.
+    return /^f[cd][0-9a-f]{2}:/i.test(bare);
   }
-  if (!lower.includes('.')) {
-    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(lower);
+  if (!bare.includes('.')) {
+    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(bare);
   }
-  return ['.internal', '.local', '.svc', '.cluster.local', '.lan', '.home.arpa'].some((s) => lower.endsWith(s));
+  return ['.internal', '.local', '.svc', '.cluster.local', '.lan', '.home.arpa'].some((s) => bare.endsWith(s));
 }
 
 export function validateEndpoint(raw: string, allowPrivateHttp = false): URL {
@@ -452,6 +474,7 @@ export class KenyaMapsClient {
     } catch {
       throw new KenyaMapsError('unavailable', 'maps transport failed');
     }
+    await resp.body?.cancel().catch(() => undefined);
     if (resp.status !== 204) {
       throw new KenyaMapsError('unavailable', `maps probe failed (HTTP ${resp.status})`, resp.status);
     }
@@ -476,6 +499,7 @@ export class KenyaMapsClient {
     }
 
     if (resp.status >= 300 && resp.status < 400) {
+      await resp.body?.cancel().catch(() => undefined);
       throw new KenyaMapsError('unavailable', `maps redirect rejected (HTTP ${resp.status})`, resp.status);
     }
     const raw = await readBoundedText(resp);

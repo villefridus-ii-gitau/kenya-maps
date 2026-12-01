@@ -1,0 +1,110 @@
+x-runtime: &runtime
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  maps:
+    <<: *runtime
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    user: "${MAPS_UID:-1000}:${MAPS_GID:-1000}"
+    environment:
+      KENYA_MAPS_LISTEN: 0.0.0.0:8080
+      KENYA_MAPS_TOKEN_FILE: /run/maps-api-token
+      KENYA_MAPS_VALHALLA_URL: http://valhalla:8002
+      KENYA_MAPS_PHOTON_URL: "${MAPS_PHOTON_URL:-}"
+      KENYA_MAPS_PRIVATE_HTTP: "true"
+      KENYA_MAPS_CONCURRENCY: "${MAPS_CONCURRENCY:-4}"
+      KENYA_MAPS_ENGINE_TIMEOUT: "${MAPS_ENGINE_TIMEOUT:-1500ms}"
+      GOMEMLIMIT: 96MiB
+    ports:
+      - "127.0.0.1:${MAPS_API_PORT:-8086}:8080"
+    volumes:
+      - type: bind
+        source: "${MAPS_TOKEN_FILE:?set MAPS_TOKEN_FILE to the absolute path of the API token file}"
+        target: /run/maps-api-token
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [engines, ingress]
+    depends_on: [valhalla]
+    healthcheck:
+      test: ["CMD", "/kenya-maps", "check"]
+      interval: 20s
+      timeout: 3s
+      start_period: 10s
+    mem_limit: 128m
+    memswap_limit: 128m
+
+  valhalla:
+    <<: *runtime
+    image: ghcr.io/valhalla/valhalla-scripted:3.9.3@sha256:d438516425e785442562852d2f38d048478b6895bb15850491b81332f85bc4be
+    user: "${MAPS_UID:-1000}:${MAPS_GID:-1000}"
+    entrypoint: ["valhalla_service"]
+    command: ["/custom_files/valhalla.json", "${MAPS_ROUTE_THREADS:-1}"]
+    volumes:
+      - type: bind
+        source: "${MAPS_RELEASE_DIR:?set MAPS_RELEASE_DIR to an absolute build release path}/routing"
+        target: /custom_files
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [engines]
+    mem_limit: "${MAPS_ROUTE_MEMORY:-1792m}"
+    memswap_limit: "${MAPS_ROUTE_MEMORY:-1792m}"
+
+  photon:
+    <<: *runtime
+    profiles: [search]
+    image: kenya-maps-photon:1.3.0
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.photon
+    user: "${MAPS_UID:-1000}:${MAPS_GID:-1000}"
+    environment:
+      JDK_JAVA_OPTIONS: "-Xms256m -Xmx${MAPS_SEARCH_HEAP:-768m} -XX:ActiveProcessorCount=2"
+    command: [serve, -data-dir, /search, -listen-ip, 0.0.0.0, -max-results, "10", -query-timeout, "1"]
+    volumes:
+      - type: bind
+        source: "${MAPS_RELEASE_DIR:?set MAPS_RELEASE_DIR}/search"
+        target: /search
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    networks: [engines]
+    mem_limit: "${MAPS_SEARCH_MEMORY:-1280m}"
+    memswap_limit: "${MAPS_SEARCH_MEMORY:-1280m}"
+
+  tiles:
+    <<: *runtime
+    image: nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    ports:
+      - "127.0.0.1:${MAPS_TILE_PORT:-8087}:8080"
+    volumes:
+      - type: bind
+        source: "${MAPS_RELEASE_DIR:?set MAPS_RELEASE_DIR}/public"
+        target: /srv/maps
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    networks: [ingress]
+    mem_limit: 96m
+    memswap_limit: 96m
+
+networks:
+  engines:
+    internal: true
+  ingress: {}

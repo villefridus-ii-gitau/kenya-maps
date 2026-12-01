@@ -1,0 +1,100 @@
+schema_name: Kenya Maps streets
+schema_description: Roads, places, buildings, parks and waterways for the delivery basemap
+attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>'
+sources:
+  osm:
+    type: osm
+    local_path: /inputs/region.osm.pbf
+layers:
+  - id: park
+    features:
+      - source: osm
+        geometry: polygon
+        min_zoom: 8
+        include_when:
+          leisure: [park, garden, nature_reserve]
+          landuse: [forest, recreation_ground]
+          natural: [wood, scrub]
+  - id: water
+    features:
+      - source: osm
+        geometry: polygon
+        min_zoom: 7
+        include_when:
+          natural: [water, bay]
+          waterway: [riverbank]
+      - source: osm
+        geometry: line
+        min_zoom: 11
+        include_when:
+          waterway: [river, canal, stream]
+  - id: road
+    features:
+      - source: osm
+        geometry: line
+        min_zoom: 6
+        include_when:
+          highway: [motorway, trunk, primary, motorway_link, trunk_link, primary_link]
+        attributes:
+          - key: class
+            value: major
+          - key: name
+            tag_value: name
+            min_zoom: 11
+      - source: osm
+        geometry: line
+        min_zoom: 9
+        include_when:
+          highway: [secondary, tertiary, secondary_link, tertiary_link]
+        attributes:
+          - key: class
+            value: medium
+          - key: name
+            tag_value: name
+            min_zoom: 13
+      - source: osm
+        geometry: line
+        min_zoom: 12
+        include_when:
+          highway: [residential, living_street, unclassified, service, track]
+        attributes:
+          - key: class
+            value: local
+          - key: name
+            tag_value: name
+            min_zoom: 14
+      - source: osm
+        geometry: line
+        min_zoom: 14
+        include_when:
+          highway: [pedestrian, footway, path, cycleway, steps]
+        attributes:
+          - key: class
+            value: path
+  - id: building
+    features:
+      - source: osm
+        geometry: polygon
+        min_zoom: 13
+        include_when:
+          building: "__any__"
+        exclude_when:
+          building: "no"
+  - id: place
+    features:
+      - source: osm
+        geometry: point
+        min_zoom: 7
+        include_when:
+          place: [city, town]
+        attributes:
+          - key: name
+            tag_value: name
+      - source: osm
+        geometry: point
+        min_zoom: 11
+        include_when:
+          place: [suburb, village, neighbourhood]
+        attributes:
+          - key: name
+            tag_value: name

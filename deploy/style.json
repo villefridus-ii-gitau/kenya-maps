@@ -1,0 +1,24 @@
+{
+  "version": 8,
+  "name": "Kenya Maps",
+  "sources": {
+    "kenya": {
+      "type": "vector",
+      "url": "pmtiles://__MAPS_PUBLIC_BASE_URL__/kenya.pmtiles",
+      "attribution": "<a href=\"https://www.openstreetmap.org/copyright\">© OpenStreetMap contributors</a>"
+    }
+  },
+  "layers": [
+    {"id":"base","type":"background","paint":{"background-color":"#f4f3ed"}},
+    {"id":"parks","type":"fill","source":"kenya","source-layer":"park","paint":{"fill-color":"#d2e4cb"}},
+    {"id":"water","type":"fill","source":"kenya","source-layer":"water","filter":["==",["geometry-type"],"Polygon"],"paint":{"fill-color":"#aecfe0"}},
+    {"id":"streams","type":"line","source":"kenya","source-layer":"water","filter":["==",["geometry-type"],"LineString"],"paint":{"line-color":"#a4c7dc","line-width":1}},
+    {"id":"buildings","type":"fill","source":"kenya","source-layer":"building","paint":{"fill-color":"#ddd5c9","fill-outline-color":"#d2c9bd"}},
+    {"id":"local-roads","type":"line","source":"kenya","source-layer":"road","filter":["==",["get","class"],"local"],"layout":{"line-cap":"round","line-join":"round"},"paint":{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],12,1,17,6]}},
+    {"id":"paths","type":"line","source":"kenya","source-layer":"road","filter":["==",["get","class"],"path"],"paint":{"line-color":"#8b9281","line-width":1,"line-dasharray":[2,2]}},
+    {"id":"collector-roads","type":"line","source":"kenya","source-layer":"road","filter":["==",["get","class"],"medium"],"layout":{"line-cap":"round","line-join":"round"},"paint":{"line-color":"#c8b79c","line-width":["interpolate",["linear"],["zoom"],9,1,17,8]}},
+    {"id":"major-roads","type":"line","source":"kenya","source-layer":"road","filter":["==",["get","class"],"major"],"layout":{"line-cap":"round","line-join":"round"},"paint":{"line-color":"#d1a268","line-width":["interpolate",["linear"],["zoom"],6,1,17,10]}},
+    {"id":"road-labels","type":"symbol","source":"kenya","source-layer":"road","minzoom":11,"layout":{"symbol-placement":"line","text-field":["get","name"],"text-font":["Arial","sans-serif"],"text-size":11},"paint":{"text-color":"#514637","text-halo-color":"#f4f3ed","text-halo-width":1}},
+    {"id":"place-labels","type":"symbol","source":"kenya","source-layer":"place","minzoom":7,"layout":{"text-field":["get","name"],"text-font":["Arial","sans-serif"],"text-size":["interpolate",["linear"],["zoom"],7,12,15,16]},"paint":{"text-color":"#293c31","text-halo-color":"#f4f3ed","text-halo-width":1.5}}
+  ]
+}

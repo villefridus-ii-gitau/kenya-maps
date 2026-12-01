@@ -1,0 +1,11 @@
+*
+!go.mod
+!*.go
+!cmd
+!cmd/**
+!internal
+!internal/**
+!deploy
+deploy/**
+!deploy/Dockerfile
+!deploy/Dockerfile.photon

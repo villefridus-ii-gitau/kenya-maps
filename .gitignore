@@ -4,3 +4,8 @@
 /deploy/.env
 /deploy/secrets/
 *.log
+__pycache__/
+*.pyc
+*.egg-info/
+/sdk/python/dist/
+/sdk/python/build/

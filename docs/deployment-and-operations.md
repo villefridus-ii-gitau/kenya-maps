@@ -1,0 +1,89 @@
+# Deployment and Operations — Kenya Maps
+
+## Building an immutable data release
+
+1. Download a dated [Geofabrik Kenya PBF](https://download.geofabrik.de/africa/kenya.html)
+   and optional [Kenya Photon export](https://download1.graphhopper.com/public/africa/kenia/index.html).
+2. Verify and record their SHA-256 checksums.
+3. Run the pinned release builder:
+
+```sh
+export MAPS_PUBLIC_BASE_URL=https://maps.example.org/basemaps/kenya-2026-12-01
+bash scripts/build-release.sh kenya-2026-12-01 \
+  /data/kenya.osm.pbf VERIFIED_OSM_SHA256 \
+  /data/photon-dump-kenia.jsonl.zst VERIFIED_PHOTON_SHA256
+```
+
+Offline builds require `MAPS_OFFLINE=1`, preloaded container images, and
+`MAPS_TIMEZONE_ARCHIVE=/path/to/timezones-with-oceans-1970.shapefile.zip`.
+The script stages into a locked temporary directory, builds with `--network none`,
+`--cap-drop ALL`, and `--security-opt no-new-privileges:true`, validates
+`style.json`, writes `BUILD-MANIFEST` and `SHA256SUMS`, and atomically moves
+the release into `artifacts/<release>`.
+
+## Serving host setup
+
+1. Transfer `artifacts/<release>` to the serving host and verify:
+
+```sh
+cd /srv/kenya-maps/releases/kenya-2026-12-01
+sha256sum -c SHA256SUMS
+```
+
+2. Create the dedicated token file with `0600` permissions owned by `MAPS_UID`:
+
+```sh
+umask 077
+mkdir -p /srv/kenya-maps/secrets
+openssl rand -hex 32 > /srv/kenya-maps/secrets/api-token
+```
+
+3. Copy `deploy/.env.example` to `deploy/.env`, set absolute paths for
+   `MAPS_RELEASE_DIR` and `MAPS_TOKEN_FILE`, and launch Compose:
+
+```sh
+docker compose --env-file deploy/.env -f deploy/compose.yaml --profile search up --build -d --wait
+```
+
+4. Configure reverse proxy TLS termination on the host:
+   - Terminate HTTPS and forward the authenticated API to `127.0.0.1:8086`.
+     Disable request/response body logging at the proxy.
+   - Proxy `MAPS_PUBLIC_BASE_URL` (e.g., `/basemaps/kenya-2026-12-01/`) to
+     `127.0.0.1:8087/` (or upload `public/` to range-capable object storage/CDN).
+     Ensure `Range` headers and `HTTP 206` responses pass through unmodified.
+
+## Zero-downtime bearer token rotation
+
+1. Generate the new token in `/srv/kenya-maps/secrets/api-token.next` (`0600`).
+2. Move current `api-token` to `api-token.prev` and `api-token.next` to
+   `api-token`. Mount `api-token.prev` and set `KENYA_MAPS_PREVIOUS_TOKEN_FILE`
+   in the `maps` container, then restart `maps`. Both tokens are accepted in
+   constant time.
+3. Roll consumer applications to the new token.
+4. Remove `KENYA_MAPS_PREVIOUS_TOKEN_FILE`, restart `maps`, and shred the old
+   token file.
+
+## Release promotion and rollback
+
+- Keep the previous public basemap URL active until browser clients finish
+  reloading the new `style.json`.
+- Photon writes lock/index metadata to `/search` while serving. Never share one
+  live `/search` directory across two Photon containers; build a fresh release
+  directory for every upgrade and keep the prior release intact for rollback by
+  pointing `MAPS_RELEASE_DIR` back to it.
+
+## Sizing and monitoring
+
+- The default 4 GiB serving profile allocates 128 MiB (`maps`), 1,792 MiB
+  (`valhalla`, 1 worker thread), 1,280 MiB (`photon`, 768 MiB heap), and 96 MiB
+  (`tiles`) — 3,296 MiB total.
+- Monitor container cgroup `memory.events` for OOM kills, `/readyz` HTTP 204
+  status, p95 route/matrix/search latencies, and HTTP 429 rates.
+- Routing ETAs estimate road travel time only; dispatch wait, packing, and
+  handoff belong in the consumer application.
+
+## Attribution and licensing
+
+Display the OpenStreetMap attribution (`© OpenStreetMap contributors`) on every
+map view and verify ODbL obligations when publishing extracts or derivative
+databases: <https://www.openstreetmap.org/copyright>.

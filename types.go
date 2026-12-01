@@ -1,4 +1,4 @@
-// Package maps is a typed client for a self-hosted Kenya Maps service.
+// Package maps is a typed, dependency-free Go client for a self-hosted Kenya Maps service.
 package maps
 
 import (
@@ -22,11 +22,26 @@ var (
 )
 
 const (
-	MaxWaypoints   = 16
-	MaxMatrixPairs = 100
-	MaxTracePoints = 256
-	MaxPlaces      = 10
+	MaxWaypoints      = 16
+	MaxMatrixPairs    = 100
+	MaxTracePoints    = 256
+	MaxPlaces         = 10
+	MaxQueryBytes     = 480
+	MaxRawQueryBytes  = 512
+	MinQueryRunes     = 2
+	MinTokenLength    = 32
+	MaxTokenLength    = 256
+	maxPolylinePoints = 200_000
+	earthRadiusMeters = 6_371_000.0
 )
+
+// KenyaBounds is the approximate WGS84 bounding box covering Kenya.
+var KenyaBounds = BoundingBox{
+	MinLon: 33.90,
+	MinLat: -4.72,
+	MaxLon: 41.91,
+	MaxLat: 5.51,
+}
 
 // Point uses WGS84 decimal degrees.
 type Point struct {
@@ -35,8 +50,7 @@ type Point struct {
 }
 
 func (p Point) Validate() error {
-	if math.IsNaN(p.Lat) || math.IsNaN(p.Lon) ||
-		p.Lat < -90 || p.Lat > 90 || p.Lon < -180 || p.Lon > 180 {
+	if !(p.Lat >= -90 && p.Lat <= 90 && p.Lon >= -180 && p.Lon <= 180) {
 		return fmt.Errorf("%w: latitude or longitude outside its range", ErrInvalidInput)
 	}
 	return nil
@@ -60,6 +74,53 @@ func (p *Point) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*p = point
+	return nil
+}
+
+// BoundingBox constrains a geographic search in WGS84 degrees.
+type BoundingBox struct {
+	MinLon float64 `json:"min_lon"`
+	MinLat float64 `json:"min_lat"`
+	MaxLon float64 `json:"max_lon"`
+	MaxLat float64 `json:"max_lat"`
+}
+
+func (b BoundingBox) Validate() error {
+	if !(b.MinLat >= -90 && b.MinLat <= 90 && b.MaxLat >= -90 && b.MaxLat <= 90 &&
+		b.MinLon >= -180 && b.MinLon <= 180 && b.MaxLon >= -180 && b.MaxLon <= 180) {
+		return fmt.Errorf("%w: bounding box coordinates outside WGS84 range", ErrInvalidInput)
+	}
+	if b.MinLat >= b.MaxLat || b.MinLon >= b.MaxLon {
+		return fmt.Errorf("%w: bounding box min must be strictly less than max", ErrInvalidInput)
+	}
+	return nil
+}
+
+func (b *BoundingBox) UnmarshalJSON(data []byte) error {
+	var fields struct {
+		MinLon *float64 `json:"min_lon"`
+		MinLat *float64 `json:"min_lat"`
+		MaxLon *float64 `json:"max_lon"`
+		MaxLat *float64 `json:"max_lat"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fields); err != nil {
+		return err
+	}
+	if fields.MinLon == nil || fields.MinLat == nil || fields.MaxLon == nil || fields.MaxLat == nil {
+		return fmt.Errorf("%w: bounding box requires min_lon, min_lat, max_lon, and max_lat", ErrInvalidInput)
+	}
+	box := BoundingBox{
+		MinLon: *fields.MinLon,
+		MinLat: *fields.MinLat,
+		MaxLon: *fields.MaxLon,
+		MaxLat: *fields.MaxLat,
+	}
+	if err := box.Validate(); err != nil {
+		return err
+	}
+	*b = box
 	return nil
 }
 
@@ -158,21 +219,40 @@ func (r MatchRequest) Validate() error {
 }
 
 type SearchRequest struct {
-	Query string `json:"query"`
-	Near  *Point `json:"near,omitempty"`
-	Limit int    `json:"limit,omitempty"`
+	Query string       `json:"query"`
+	Near  *Point       `json:"near,omitempty"`
+	BBox  *BoundingBox `json:"bbox,omitempty"`
+	Lang  string       `json:"lang,omitempty"`
+	Limit int          `json:"limit,omitempty"`
 }
 
 func (r SearchRequest) Validate() error {
+	if len(r.Query) > MaxRawQueryBytes || !utf8.ValidString(r.Query) ||
+		strings.IndexFunc(r.Query, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%w: invalid search text", ErrInvalidInput)
+	}
 	q := strings.TrimSpace(r.Query)
-	if len(q) > 480 || !utf8.ValidString(q) || utf8.RuneCountInString(q) < 2 ||
-		strings.IndexFunc(r.Query, unicode.IsControl) >= 0 || r.Limit < 0 || r.Limit > MaxPlaces {
+	if len(q) > MaxQueryBytes || utf8.RuneCountInString(q) < MinQueryRunes || r.Limit < 0 || r.Limit > MaxPlaces {
 		return fmt.Errorf("%w: invalid search text or limit", ErrInvalidInput)
 	}
+	if r.Lang != "" && !isValidLangCode(r.Lang) {
+		return fmt.Errorf("%w: language must be a 2-letter lowercase ISO code", ErrInvalidInput)
+	}
 	if r.Near != nil {
-		return r.Near.Validate()
+		if err := r.Near.Validate(); err != nil {
+			return err
+		}
+	}
+	if r.BBox != nil {
+		if err := r.BBox.Validate(); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func isValidLangCode(lang string) bool {
+	return len(lang) == 2 && lang[0] >= 'a' && lang[0] <= 'z' && lang[1] >= 'a' && lang[1] <= 'z'
 }
 
 type Place struct {
@@ -181,10 +261,92 @@ type Place struct {
 	Street      string `json:"street,omitempty"`
 	HouseNumber string `json:"house_number,omitempty"`
 	Locality    string `json:"locality,omitempty"`
+	County      string `json:"county,omitempty"`
 	Region      string `json:"region,omitempty"`
+	Postcode    string `json:"postcode,omitempty"`
 	CountryCode string `json:"country_code,omitempty"`
 	OSMType     string `json:"osm_type,omitempty"`
 	OSMID       int64  `json:"osm_id,omitempty"`
+}
+
+// HaversineMeters returns the great-circle distance in metres between two WGS84 points.
+func HaversineMeters(a, b Point) (float64, error) {
+	if err := a.Validate(); err != nil {
+		return 0, err
+	}
+	if err := b.Validate(); err != nil {
+		return 0, err
+	}
+	const toRad = math.Pi / 180.0
+	dLat := (b.Lat - a.Lat) * toRad
+	dLon := (b.Lon - a.Lon) * toRad
+	sinLat := math.Sin(dLat / 2)
+	sinLon := math.Sin(dLon / 2)
+	h := sinLat*sinLat + math.Cos(a.Lat*toRad)*math.Cos(b.Lat*toRad)*sinLon*sinLon
+	if h > 1 {
+		h = 1
+	} else if h < 0 {
+		h = 0
+	}
+	return 2 * earthRadiusMeters * math.Atan2(math.Sqrt(h), math.Sqrt(1-h)), nil
+}
+
+// DecodePolyline6 decodes a latitude-first encoded polyline with 1e-6 degree precision
+// (as returned in Leg.Shape by Valhalla).
+func DecodePolyline6(encoded string) ([]Point, error) {
+	if encoded == "" {
+		return nil, fmt.Errorf("%w: empty polyline", ErrInvalidInput)
+	}
+	points := make([]Point, 0, min(len(encoded)/4+1, 256))
+	var lat, lon int64
+	i := 0
+	for i < len(encoded) {
+		if len(points) >= maxPolylinePoints {
+			return nil, fmt.Errorf("%w: polyline exceeds maximum point count", ErrInvalidInput)
+		}
+		dLat, next, err := decodeSignedVarint(encoded, i)
+		if err != nil {
+			return nil, err
+		}
+		dLon, next, err := decodeSignedVarint(encoded, next)
+		if err != nil {
+			return nil, err
+		}
+		i = next
+		lat += dLat
+		lon += dLon
+		p := Point{Lat: float64(lat) / 1e6, Lon: float64(lon) / 1e6}
+		if err := p.Validate(); err != nil {
+			return nil, err
+		}
+		points = append(points, p)
+	}
+	return points, nil
+}
+
+func decodeSignedVarint(s string, start int) (int64, int, error) {
+	var result uint64
+	var shift uint
+	i := start
+	for i < len(s) {
+		if shift >= 60 {
+			return 0, i, fmt.Errorf("%w: polyline varint overflow", ErrInvalidInput)
+		}
+		c := int(s[i]) - 63
+		if c < 0 || c > 0x3f {
+			return 0, i, fmt.Errorf("%w: invalid polyline character", ErrInvalidInput)
+		}
+		i++
+		result |= uint64(c&0x1f) << shift
+		shift += 5
+		if c < 0x20 {
+			if result&1 != 0 {
+				return -int64((result >> 1) + 1), i, nil
+			}
+			return int64(result >> 1), i, nil
+		}
+	}
+	return 0, i, fmt.Errorf("%w: truncated polyline", ErrInvalidInput)
 }
 
 func validatePoints(points []Point, minCount, maxCount int) error {

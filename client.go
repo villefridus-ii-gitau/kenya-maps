@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -17,7 +19,12 @@ type Config struct {
 	BaseURL string
 	Token   string
 	Timeout time.Duration
+	// AllowPrivateHTTP permits plaintext http:// only for validated private or
+	// internal network hosts (RFC 1918, link-local, single-label service names,
+	// or .internal/.local/.cluster.local). Loopback http:// is always allowed.
+	AllowPrivateHTTP bool
 	// HTTPClient can supply a private CA or a custom transport.
+	// Redirects and cookie storage are always disabled on the cloned client.
 	HTTPClient *http.Client
 }
 
@@ -29,7 +36,7 @@ type Client struct {
 }
 
 func NewClient(config Config) (*Client, error) {
-	endpoint, err := httpx.Endpoint(config.BaseURL, false)
+	endpoint, err := httpx.Endpoint(config.BaseURL, config.AllowPrivateHTTP)
 	if err != nil {
 		return nil, err
 	}
@@ -49,14 +56,76 @@ func NewClient(config Config) (*Client, error) {
 	}, nil
 }
 
-// ValidateToken accepts an opaque token composed of printable non-space ASCII.
+// ValidateToken accepts an opaque token composed of 32 to 256 printable non-space ASCII bytes.
 func ValidateToken(token string) error {
-	if len(token) < 32 || len(token) > 256 || strings.IndexFunc(token, func(r rune) bool {
+	if len(token) < MinTokenLength || len(token) > MaxTokenLength || strings.IndexFunc(token, func(r rune) bool {
 		return r < '!' || r > '~'
 	}) >= 0 {
 		return errors.New("maps token must contain 32 to 256 printable non-space ASCII characters")
 	}
 	return nil
+}
+
+// LoadToken resolves a validated bearer token from either a literal value or a regular file.
+// Setting both sources returns an error to avoid ambiguous secret precedence.
+func LoadToken(token, tokenFile string) (string, error) {
+	if tokenFile != "" {
+		if token != "" {
+			return "", errors.New("configure one maps token source")
+		}
+		file, err := os.Open(tokenFile)
+		if err != nil {
+			return "", errors.New("cannot open maps token file")
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			return "", errors.New("maps token file must be a regular file")
+		}
+		raw, err := io.ReadAll(io.LimitReader(file, MaxTokenLength+3))
+		if err != nil || len(raw) > MaxTokenLength+2 {
+			return "", errors.New("cannot read maps token file")
+		}
+		token = strings.TrimRight(string(raw), "\r\n")
+	}
+	if err := ValidateToken(token); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// CloseIdleConnections releases idle keep-alive sockets held by the underlying HTTP transport.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
+
+// Health checks GET /healthz and returns nil when the service responds with HTTP 204.
+func (c *Client) Health(ctx context.Context) error {
+	return c.probe(ctx, "healthz")
+}
+
+// Ready checks GET /readyz and returns nil when Valhalla (and Photon if configured) are ready.
+func (c *Client) Ready(ctx context.Context) error {
+	return c.probe(ctx, "readyz")
+}
+
+func (c *Client) probe(ctx context.Context, path string) error {
+	if c == nil || c.http == nil || c.endpoint == nil {
+		return ErrNotConfigured
+	}
+	status, _, err := httpx.Request(ctx, c.http, c.endpoint, http.MethodGet, path, "", nil, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if status == http.StatusNoContent {
+		return nil
+	}
+	return fmt.Errorf("%w (HTTP %d)", ErrUnavailable, status)
 }
 
 func (c *Client) Route(ctx context.Context, request RouteRequest) (Route, error) {
@@ -96,6 +165,9 @@ func (c *Client) Reverse(ctx context.Context, location Point) (Place, error) {
 
 func call[T any](ctx context.Context, c *Client, method string, request any) (T, error) {
 	var zero T
+	if c == nil || c.http == nil || c.endpoint == nil {
+		return zero, ErrNotConfigured
+	}
 	var result *T
 	status, raw, err := httpx.Request(ctx, c.http, c.endpoint, http.MethodPost, "v1/"+method, c.token, nil, request)
 	if err != nil {
@@ -110,7 +182,7 @@ func call[T any](ctx context.Context, c *Client, method string, request any) (T,
 			return *result, nil
 		}
 		err = ErrUnavailable
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
 		err = ErrInvalidInput
 	case http.StatusUnauthorized, http.StatusForbidden:
 		err = ErrUnauthorized

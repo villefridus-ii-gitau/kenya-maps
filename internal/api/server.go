@@ -2,13 +2,21 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	maps "github.com/mwangigitau/kenya-maps"
 )
@@ -22,21 +30,60 @@ type Backend interface {
 	Ready(context.Context) bool
 }
 
-const maxRequestBytes = 32 << 10
+const (
+	maxRequestBytes      = 32 << 10
+	maxRotationTokens    = 4
+	defaultReadyCacheTTL = 500 * time.Millisecond
+)
+
+// Options configures the authenticated HTTP API handler.
+type Options struct {
+	Backend       Backend
+	Tokens        []string
+	Concurrency   int
+	ReadyCacheTTL time.Duration // 0 uses 500ms default; negative disables caching
+	Logger        *slog.Logger  // Optional privacy-safe request logger (no coordinates/queries/tokens)
+}
 
 func New(backend Backend, token string, concurrency int) (http.Handler, error) {
-	if err := maps.ValidateToken(token); err != nil {
-		return nil, err
-	}
-	if backend == nil || concurrency < 1 || concurrency > 64 {
+	return NewWithOptions(Options{
+		Backend:     backend,
+		Tokens:      []string{token},
+		Concurrency: concurrency,
+	})
+}
+
+func NewWithOptions(opts Options) (http.Handler, error) {
+	if opts.Backend == nil || opts.Concurrency < 1 || opts.Concurrency > 64 {
 		return nil, errors.New("maps backend and a concurrency limit from 1 to 64 are required")
 	}
-	tokenHash := sha256.Sum256([]byte("Bearer " + token))
-	slots := make(chan struct{}, concurrency)
+	if len(opts.Tokens) == 0 || len(opts.Tokens) > maxRotationTokens {
+		return nil, errors.New("between 1 and 4 maps API tokens are required")
+	}
+	tokenHashes := make([][32]byte, 0, len(opts.Tokens))
+	seen := make(map[[32]byte]struct{}, len(opts.Tokens))
+	for _, tok := range opts.Tokens {
+		if err := maps.ValidateToken(tok); err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256([]byte(tok))
+		if _, dup := seen[sum]; !dup {
+			seen[sum] = struct{}{}
+			tokenHashes = append(tokenHashes, sum)
+		}
+	}
+	readyTTL := opts.ReadyCacheTTL
+	if readyTTL == 0 {
+		readyTTL = defaultReadyCacheTTL
+	}
+
+	slots := make(chan struct{}, opts.Concurrency)
+	readiness := newReadyProbe(opts.Backend.Ready, readyTTL)
+	var reqSeq atomic.Uint64
+
 	private := func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			value := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-			if subtle.ConstantTimeCompare(tokenHash[:], value[:]) != 1 {
+			if !authorizeBearer(r.Header.Get("Authorization"), tokenHashes) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				problem(w, http.StatusUnauthorized, "unauthorized")
 				return
@@ -58,22 +105,189 @@ func New(backend Backend, token string, concurrency int) (http.Handler, error) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if !backend.Ready(r.Context()) {
+		if !readiness.Check(r.Context()) {
 			problem(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /v1/route", private(endpoint(backend.Route)))
-	mux.HandleFunc("POST /v1/matrix", private(endpoint(backend.Matrix)))
-	mux.HandleFunc("POST /v1/match", private(endpoint(backend.Match)))
-	mux.HandleFunc("POST /v1/search", private(endpoint(backend.Search)))
-	mux.HandleFunc("POST /v1/reverse", private(endpoint(backend.Reverse)))
+	mux.HandleFunc("POST /v1/route", private(endpoint(opts.Backend.Route)))
+	mux.HandleFunc("POST /v1/matrix", private(endpoint(opts.Backend.Matrix)))
+	mux.HandleFunc("POST /v1/match", private(endpoint(opts.Backend.Match)))
+	mux.HandleFunc("POST /v1/search", private(endpoint(opts.Backend.Search)))
+	mux.HandleFunc("POST /v1/reverse", private(endpoint(opts.Backend.Reverse)))
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
+		start := time.Now()
+		reqID := requestID(r.Header.Get("X-Request-Id"), &reqSeq)
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		h.Set("X-Request-Id", reqID)
+
+		rec := &statusRecorder{ResponseWriter: w}
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if opts.Logger != nil {
+					opts.Logger.Error("maps handler panic",
+						"request_id", reqID,
+						"method", r.Method,
+						"path", r.URL.Path,
+					)
+				}
+				if !rec.wroteHeader {
+					problem(rec, http.StatusInternalServerError, "internal_error")
+				}
+			}
+			if opts.Logger != nil {
+				status := rec.status
+				if status == 0 {
+					status = http.StatusOK
+				}
+				// Log only method, route path, status, duration, and request_id:
+				// never log query parameters, request bodies, coordinates, or credentials.
+				opts.Logger.Info("maps request",
+					"request_id", reqID,
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", status,
+					"duration_ms", time.Since(start).Milliseconds(),
+				)
+			}
+		}()
+
+		mux.ServeHTTP(rec, r)
 	}), nil
+}
+
+func authorizeBearer(header string, tokenHashes [][32]byte) bool {
+	if len(header) < 8 || !strings.EqualFold(header[:7], "Bearer ") {
+		return false
+	}
+	candidate := sha256.Sum256([]byte(header[7:]))
+	matched := 0
+	// Compare against every configured token without short-circuiting so timing
+	// does not reveal which rotation slot matched.
+	for i := range tokenHashes {
+		matched |= subtle.ConstantTimeCompare(tokenHashes[i][:], candidate[:])
+	}
+	return matched == 1
+}
+
+type readyProbe struct {
+	check func(context.Context) bool
+	ttl   time.Duration
+
+	mu       sync.Mutex
+	hasCache bool
+	cached   bool
+	expiry   time.Time
+	inflight chan struct{}
+	result   bool
+}
+
+func newReadyProbe(check func(context.Context) bool, ttl time.Duration) *readyProbe {
+	return &readyProbe{check: check, ttl: ttl}
+}
+
+func (p *readyProbe) Check(ctx context.Context) bool {
+	p.mu.Lock()
+	if p.ttl > 0 && p.hasCache && time.Now().Before(p.expiry) {
+		ok := p.cached
+		p.mu.Unlock()
+		return ok
+	}
+	if ch := p.inflight; ch != nil {
+		p.mu.Unlock()
+		select {
+		case <-ch:
+			p.mu.Lock()
+			ok := p.result
+			p.mu.Unlock()
+			return ok
+		case <-ctx.Done():
+			return false
+		}
+	}
+	ch := make(chan struct{})
+	p.inflight = ch
+	p.mu.Unlock()
+
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ok := p.check(probeCtx)
+		cancel()
+
+		p.mu.Lock()
+		p.result = ok
+		if p.ttl > 0 {
+			p.cached = ok
+			p.hasCache = true
+			p.expiry = time.Now().Add(p.ttl)
+		}
+		p.inflight = nil
+		close(ch)
+		p.mu.Unlock()
+	}()
+
+	select {
+	case <-ch:
+		p.mu.Lock()
+		ok := p.result
+		p.mu.Unlock()
+		return ok
+	case <-ctx.Done():
+		return false
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if !r.wroteHeader {
+		r.status = code
+		r.wroteHeader = true
+		r.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.ResponseWriter.Write(p)
+}
+
+func requestID(incoming string, seq *atomic.Uint64) string {
+	if isSafeRequestID(incoming) {
+		return incoming
+	}
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return hex.EncodeToString(buf[:])
+	}
+	return "req-" + strconv.FormatUint(seq.Add(1), 16)
+}
+
+func isSafeRequestID(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 type validRequest interface {
@@ -141,7 +355,14 @@ func problem(w http.ResponseWriter, status int, code string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		encoded = []byte(`{"code":"internal_error"}`)
+		status = http.StatusInternalServerError
+	}
+	encoded = append(encoded, '\n')
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(encoded)))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+	_, _ = w.Write(encoded)
 }

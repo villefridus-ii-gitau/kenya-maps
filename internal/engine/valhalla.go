@@ -75,23 +75,23 @@ func (e *Engine) Route(ctx context.Context, input maps.RouteRequest) (maps.Route
 			Type int `json:"type"`
 		}{Type: 0}
 	}
-	return e.findRoute(ctx, "route", request)
+	return e.findRoute(ctx, "route", request, len(input.Waypoints)-1)
 }
 
 func (e *Engine) Match(ctx context.Context, input maps.MatchRequest) (maps.Route, error) {
 	return e.findRoute(ctx, "trace_route", valhallaRequest{
 		Shape: input.Trace, ShapeMatch: "map_snap", Costing: input.Profile,
 		Units: "kilometers", ShapeFormat: "polyline6", DirectionsType: "none",
-	})
+	}, 0)
 }
 
-func (e *Engine) findRoute(ctx context.Context, action string, request valhallaRequest) (maps.Route, error) {
+func (e *Engine) findRoute(ctx context.Context, action string, request valhallaRequest, expectedLegs int) (maps.Route, error) {
 	var response valhallaRoute
 	if err := e.callValhalla(ctx, action, request, &response); err != nil {
 		return maps.Route{}, err
 	}
 	summary, err := response.Trip.Summary.travelTime()
-	if err != nil || len(response.Trip.Legs) == 0 {
+	if err != nil || len(response.Trip.Legs) == 0 || (expectedLegs > 0 && len(response.Trip.Legs) != expectedLegs) {
 		return maps.Route{}, maps.ErrUnavailable
 	}
 	result := maps.Route{TravelTime: summary, Legs: make([]maps.Leg, 0, len(response.Trip.Legs))}
@@ -101,13 +101,16 @@ func (e *Engine) findRoute(ctx context.Context, action string, request valhallaR
 			return maps.Route{}, maps.ErrUnavailable
 		}
 		out := maps.Leg{TravelTime: travel, Shape: leg.Shape}
+		if len(leg.Maneuvers) > 0 {
+			out.Maneuvers = make([]maps.Maneuver, 0, len(leg.Maneuvers))
+		}
 		for _, maneuver := range leg.Maneuvers {
 			travel, err := maneuver.travelTime()
 			if err != nil || maneuver.BeginShapeIndex < 0 || maneuver.EndShapeIndex < maneuver.BeginShapeIndex {
 				return maps.Route{}, maps.ErrUnavailable
 			}
 			out.Maneuvers = append(out.Maneuvers, maps.Maneuver{
-				TravelTime: travel, Instruction: maneuver.Instruction,
+				TravelTime: travel, Instruction: sanitizeText(maneuver.Instruction),
 				BeginShapeIndex: maneuver.BeginShapeIndex, EndShapeIndex: maneuver.EndShapeIndex,
 			})
 		}
@@ -162,6 +165,9 @@ func (e *Engine) callValhalla(ctx context.Context, action string, request valhal
 	}
 	status, raw, err := httpx.Request(ctx, e.http, e.valhalla, http.MethodPost, action, "", nil, request)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return maps.ErrUnavailable
 	}
 	if status == http.StatusOK && json.Unmarshal(raw, output) == nil {
@@ -173,9 +179,9 @@ func (e *Engine) callValhalla(ctx context.Context, action string, request valhal
 		}
 		if json.Unmarshal(raw, &problem) == nil {
 			switch problem.Code {
-			case 170, 171, 172, 441, 442, 443, 444:
+			case 170, 171, 172, 440, 441, 442, 443, 444, 445:
 				return maps.ErrNoResult
-			case 150, 151, 152, 154:
+			case 150, 151, 152, 153, 154, 155, 156, 157, 158:
 				return maps.ErrInvalidInput
 			}
 		}

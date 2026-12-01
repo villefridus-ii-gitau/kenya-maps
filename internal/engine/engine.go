@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/mwangigitau/kenya-maps/internal/httpx"
@@ -40,17 +41,37 @@ func New(config Config) (*Engine, error) {
 	return &Engine{valhalla: valhalla, photon: photon, http: httpx.Client(config.Timeout, nil)}, nil
 }
 
+// Ready probes Valhalla (and Photon when configured) concurrently within a 1s budget.
 func (e *Engine) Ready(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	for _, upstream := range []*url.URL{e.valhalla, e.photon} {
-		if upstream == nil {
-			continue
-		}
-		status, _, err := httpx.Request(ctx, e.http, upstream, http.MethodGet, "status", "", nil, nil)
-		if err != nil || status != http.StatusOK {
-			return false
-		}
+	if e == nil || e.valhalla == nil {
+		return false
 	}
-	return true
+	probeCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	if e.photon == nil {
+		return e.probeStatus(probeCtx, e.valhalla)
+	}
+
+	var (
+		wg          sync.WaitGroup
+		valhallaOK  bool
+		photonOK    bool
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		valhallaOK = e.probeStatus(probeCtx, e.valhalla)
+	}()
+	go func() {
+		defer wg.Done()
+		photonOK = e.probeStatus(probeCtx, e.photon)
+	}()
+	wg.Wait()
+	return valhallaOK && photonOK
+}
+
+func (e *Engine) probeStatus(ctx context.Context, upstream *url.URL) bool {
+	status, _, err := httpx.Request(ctx, e.http, upstream, http.MethodGet, "status", "", nil, nil)
+	return err == nil && status == http.StatusOK
 }

@@ -155,3 +155,19 @@ For a serving check, verify a known route and its matrix, fetch a known place
 from Photon, request `Range: bytes=0-126` on the PMTiles URL and expect HTTP 206.
 Test the same route and search at your intended concurrency before promoting
 the release. Check that only the configured loopback ports are published.
+
+## Kenya release verification
+
+On 1 December 2026, the build pipeline processed the full Geofabrik Kenya
+extract and the dated Kenya Photon export. The routing archive was 289 MiB and
+the PMTiles archive was 352 MiB on disk. All generated routing and basemap
+checksums passed. The serving check returned a 483 km Nairobi–Mombasa route, a
+Nairobi road route and matrix, Kenyan forward and reverse search, and HTTP 206
+for a PMTiles range.
+
+A local sample of 120 mixed route, matrix and search requests with four
+concurrent callers recorded 70.9 ms p95 and 25.7 ms median latency. The sum of
+individual container cgroup memory peaks was approximately 480 MiB. The
+containers recorded zero restarts or out-of-memory kills. This sample used the
+runtime limits in the Compose file on a shared development host. Use a sustained
+load test on the target VPS to measure production capacity.

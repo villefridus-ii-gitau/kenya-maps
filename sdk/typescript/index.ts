@@ -1,4 +1,5 @@
 export const MAX_WAYPOINTS = 16;
+export const MAX_ROUTE_ALTERNATES = 2;
 export const MAX_MATRIX_PAIRS = 100;
 export const MAX_TRACE_POINTS = 256;
 export const MAX_PLACES = 10;
@@ -41,6 +42,7 @@ export interface RouteRequest {
   profile?: Profile;
   include_directions?: boolean;
   depart_now?: boolean;
+  alternates?: number;
 }
 
 export interface TravelTime {
@@ -61,6 +63,7 @@ export interface Leg extends TravelTime {
 
 export interface Route extends TravelTime {
   legs: Leg[];
+  alternates?: Route[];
 }
 
 export interface MatrixRequest {
@@ -86,6 +89,47 @@ export interface SearchRequest {
   limit?: number;
 }
 
+export type PlaceLayer =
+  | 'house' | 'street' | 'locality' | 'district' | 'city'
+  | 'county' | 'state' | 'country' | 'other';
+
+export interface GeocodeRequest {
+  country_code?: string;
+  region?: string;
+  county?: string;
+  locality?: string;
+  postcode?: string;
+  district?: string;
+  house_number?: string;
+  street?: string;
+  near?: Point;
+  bbox?: BoundingBox;
+  lang?: string;
+  limit?: number;
+  layers?: PlaceLayer[];
+}
+
+export interface ReverseSearchRequest {
+  location: Point;
+  radius_meters?: number;
+  lang?: string;
+  limit?: number;
+  layers?: PlaceLayer[];
+}
+
+export interface SnapRequest {
+  location: Point;
+  profile?: Profile;
+  max_distance_meters?: number;
+}
+
+export interface SnapResult {
+  location: Point;
+  distance_meters: number;
+  osm_way_id?: number;
+  side_of_street?: string;
+}
+
 export interface Place {
   location: Point;
   name: string;
@@ -98,6 +142,9 @@ export interface Place {
   country_code?: string;
   osm_type?: string;
   osm_id?: number;
+  osm_key?: string;
+  osm_value?: string;
+  distance_meters?: number;
 }
 
 export type MapsErrorCode =
@@ -126,6 +173,28 @@ export interface ClientConfig {
   timeoutMs?: number;
   allowPrivateHttp?: boolean;
   fetchImpl?: typeof fetch;
+}
+
+const PLACE_LAYERS: ReadonlySet<string> = new Set([
+  'house', 'street', 'locality', 'district', 'city', 'county', 'state', 'country', 'other',
+]);
+
+function validateIntegerLimit(value: number | undefined, max: number, field: string): void {
+  if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > max)) {
+    throw new KenyaMapsError('invalid_input', `${field} must be an integer from 0 to ${max}`);
+  }
+}
+
+function validateGeocodeOptions(request: { lang?: string; limit?: number; layers?: PlaceLayer[] }): void {
+  validateIntegerLimit(request.limit, MAX_PLACES, 'limit');
+  if (request.lang && !/^[a-z]{2}$/.test(request.lang)) {
+    throw new KenyaMapsError('invalid_input', 'lang must be a 2-letter lowercase ISO code');
+  }
+  const layers = request.layers;
+  if (layers !== undefined && (!Array.isArray(layers) || layers.length > PLACE_LAYERS.size ||
+      new Set(layers).size !== layers.length || layers.some((layer) => !PLACE_LAYERS.has(layer)))) {
+    throw new KenyaMapsError('invalid_input', 'invalid place layers');
+  }
 }
 
 function isControlChar(str: string): boolean {
@@ -401,6 +470,11 @@ export class KenyaMapsClient {
     }
     request.waypoints.forEach(validatePoint);
     validateProfile(request.profile);
+    const alternates = request.alternates ?? 0;
+    if (!Number.isInteger(alternates) || alternates < 0 || alternates > MAX_ROUTE_ALTERNATES ||
+        (alternates > 0 && (request.waypoints.length !== 2 || request.depart_now))) {
+      throw new KenyaMapsError('invalid_input', 'alternatives require two waypoints, static costing and a count from 0 to 2');
+    }
     return this.call<Route>('route', request, signal);
   }
 
@@ -456,6 +530,35 @@ export class KenyaMapsClient {
   async reverse(location: Point, signal?: AbortSignal): Promise<Place> {
     validatePoint(location);
     return this.call<Place>('reverse', location, signal);
+  }
+
+  async geocode(request: GeocodeRequest, signal?: AbortSignal): Promise<Place[]> {
+    const components = [request.region, request.county, request.locality, request.postcode,
+      request.district, request.house_number, request.street];
+    if (!components.some((x) => typeof x === 'string' && x.trim()) ||
+        components.some((x) => x !== undefined && (typeof x !== 'string' ||
+          new TextEncoder().encode(x).length > 128 || /[\u0000-\u001f\u007f-\u009f]/.test(x))) ||
+        (request.country_code !== undefined && request.country_code !== '' && !/^[a-z]{2}$/i.test(request.country_code))) {
+      throw new KenyaMapsError('invalid_input', 'invalid address components');
+    }
+    validateGeocodeOptions(request);
+    if (request.near !== undefined) validatePoint(request.near);
+    if (request.bbox !== undefined) validateBoundingBox(request.bbox);
+    return this.call<Place[]>('geocode', request, signal);
+  }
+
+  async reverseSearch(request: ReverseSearchRequest, signal?: AbortSignal): Promise<Place[]> {
+    validatePoint(request.location);
+    validateGeocodeOptions(request);
+    validateIntegerLimit(request.radius_meters, 50_000, 'radius_meters');
+    return this.call<Place[]>('reverse-search', request, signal);
+  }
+
+  async snap(request: SnapRequest, signal?: AbortSignal): Promise<SnapResult> {
+    validatePoint(request.location);
+    validateProfile(request.profile);
+    validateIntegerLimit(request.max_distance_meters, 1000, 'max_distance_meters');
+    return this.call<SnapResult>('snap', request, signal);
   }
 
   private mergedSignal(signal?: AbortSignal): AbortSignal {

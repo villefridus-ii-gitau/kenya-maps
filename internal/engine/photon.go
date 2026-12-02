@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,13 +29,96 @@ func (e *Engine) Search(ctx context.Context, input maps.SearchRequest) ([]maps.P
 	if input.Lang != "" {
 		query.Set("lang", input.Lang)
 	}
-	return e.places(ctx, "api", query, limit)
+	return e.places(ctx, "api", query, limit, false)
+}
+
+// Geocode sends address components to Photon's structured forward geocoder.
+func (e *Engine) Geocode(ctx context.Context, input maps.GeocodeRequest) ([]maps.Place, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+	limit := input.Limit
+	if limit == 0 {
+		limit = 5
+	}
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	fields := [...]struct{ key, text string }{
+		{"countrycode", strings.ToUpper(input.CountryCode)},
+		{"state", input.Region}, {"county", input.County}, {"city", input.Locality},
+		{"postcode", input.Postcode}, {"district", input.District},
+		{"housenumber", input.HouseNumber}, {"street", input.Street},
+	}
+	for _, field := range fields {
+		if raw := strings.TrimSpace(field.text); raw != "" {
+			query.Set(field.key, raw)
+		}
+	}
+	if input.Near != nil {
+		setPrecisePoint(query, *input.Near)
+	}
+	if b := input.BBox; b != nil {
+		query.Set("bbox", strings.Join([]string{
+			decimal(b.MinLon), decimal(b.MinLat), decimal(b.MaxLon), decimal(b.MaxLat),
+		}, ","))
+	}
+	setPlaceOptions(query, input.Lang, input.Layers)
+	return e.places(ctx, "structured", query, limit, true)
+}
+
+// ReverseSearch returns mapped feature points within the requested radius, not road access points.
+func (e *Engine) ReverseSearch(ctx context.Context, input maps.ReverseSearchRequest) ([]maps.Place, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+	limit, radius := input.Limit, input.RadiusMeters
+	if limit == 0 {
+		limit = 5
+	}
+	if radius == 0 {
+		radius = maps.DefaultReverseRadiusMeters
+	}
+	query := url.Values{"limit": {strconv.Itoa(limit)}, "radius": {decimal(float64(radius) / 1000)}}
+	setPrecisePoint(query, input.Location)
+	setPlaceOptions(query, input.Lang, input.Layers)
+	results, err := e.places(ctx, "reverse", query, limit, true)
+	if err != nil {
+		return nil, err
+	}
+	passed := results[:0]
+	for _, place := range results {
+		distance, err := maps.HaversineMeters(input.Location, place.Location)
+		if err != nil || distance > float64(radius) {
+			continue
+		}
+		meters := int(math.Round(distance))
+		place.DistanceMeters = &meters
+		passed = append(passed, place)
+	}
+	return passed, nil
+}
+
+func setPlaceOptions(query url.Values, lang string, layers []string) {
+	if lang != "" {
+		query.Set("lang", lang)
+	}
+	for _, layer := range layers {
+		query.Add("layer", layer)
+	}
+}
+
+func setPrecisePoint(query url.Values, point maps.Point) {
+	query.Set("lat", decimal(point.Lat))
+	query.Set("lon", decimal(point.Lon))
+}
+
+func decimal(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64)
 }
 
 func (e *Engine) Reverse(ctx context.Context, point maps.Point) (maps.Place, error) {
 	query := url.Values{"limit": {"1"}}
 	setPoint(query, point)
-	results, err := e.places(ctx, "reverse", query, 1)
+	results, err := e.places(ctx, "reverse", query, 1, false)
 	if err != nil {
 		return maps.Place{}, err
 	}
@@ -56,7 +140,7 @@ func formatBBox(b maps.BoundingBox) string {
 		strconv.FormatFloat(b.MaxLat, 'f', 6, 64)
 }
 
-func (e *Engine) places(ctx context.Context, action string, query url.Values, limit int) ([]maps.Place, error) {
+func (e *Engine) places(ctx context.Context, action string, query url.Values, limit int, includeOSMTags bool) ([]maps.Place, error) {
 	if e.photon == nil {
 		return nil, maps.ErrNotConfigured
 	}
@@ -87,6 +171,8 @@ func (e *Engine) places(ctx context.Context, action string, query url.Values, li
 				Postcode    string `json:"postcode"`
 				CountryCode string `json:"countrycode"`
 				OSMType     string `json:"osm_type"`
+				OSMKey      string `json:"osm_key"`
+				OSMValue    string `json:"osm_value"`
 				OSMID       int64  `json:"osm_id"`
 			} `json:"properties"`
 		} `json:"features"`
@@ -135,7 +221,7 @@ func (e *Engine) places(ctx context.Context, action string, query url.Values, li
 		if name == "" {
 			continue
 		}
-		results = append(results, maps.Place{
+		place := maps.Place{
 			Location:    point,
 			Name:        name,
 			Street:      street,
@@ -147,7 +233,12 @@ func (e *Engine) places(ctx context.Context, action string, query url.Values, li
 			CountryCode: countryCode,
 			OSMType:     osmType,
 			OSMID:       p.OSMID,
-		})
+		}
+		if includeOSMTags {
+			place.OSMKey = sanitizeText(p.OSMKey)
+			place.OSMValue = sanitizeText(p.OSMValue)
+		}
+		results = append(results, place)
 		if len(results) == limit {
 			break
 		}

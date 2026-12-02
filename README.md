@@ -1,7 +1,8 @@
 # Kenya Maps
 
 Kenya Maps serves self-hosted routing, travel-time matrices, GPS trace matching,
-place search, and reverse geocoding backed by OpenStreetMap data. Consumer
+road snapping, place search, structured address geocoding, and reverse geocoding
+backed by OpenStreetMap data. Consumer
 applications connect over a versioned, Bearer-authenticated JSON HTTP API or
 using the zero-dependency Go, TypeScript, and Python SDKs. A separate static
 endpoint serves MapLibre GL styles and PMTiles vector basemaps over HTTP range
@@ -10,8 +11,8 @@ checksummed immutable releases.
 
 | Capability | Component |
 | --- | --- |
-| Road routing, turn-by-turn directions, matrices, and trace matching | Valhalla 3.9.3 |
-| Place autocomplete, bounding-box search, and reverse geocoding | Photon 1.3.0 with embedded OpenSearch |
+| Road routing, alternate routes, turn-by-turn directions, matrices, trace matching, and road snapping | Valhalla 3.9.3 |
+| Place autocomplete, structured and bounding-box search, and radius-based reverse geocoding | Photon 1.3.0 with embedded OpenSearch |
 | Streets, places, buildings, waterways, and parks | Planetiler 0.10.2 and OpenStreetMap |
 | Vector basemap delivery | PMTiles over HTTP 206 range requests (Nginx unprivileged) |
 | Application integration | Authenticated `/v1` HTTP API + zero-dependency Go, TypeScript, and Python SDKs |
@@ -108,11 +109,14 @@ short-cached to prevent DoS amplification into Valhalla/Photon).
 | --- | --- | --- |
 | `GET /healthz` | — | HTTP 204 process liveness |
 | `GET /readyz` | — | HTTP 204 when Valhalla (and Photon if enabled) pass `/status` |
-| `POST /v1/route` | `waypoints`, optional `profile`, `include_directions`, `depart_now` | Travel time, distance, and legs with `polyline6` geometry |
+| `POST /v1/route` | `waypoints`, optional `profile`, `include_directions`, `depart_now`, `alternates` | Best route and optional alternatives, with travel time, distance, and legs with `polyline6` geometry |
 | `POST /v1/matrix` | `sources`, `targets`, optional `profile` | Source-by-target travel time matrix (`null` for unreachable pairs) |
 | `POST /v1/match` | `trace`, optional `profile` | GPS trace snapped to road edges |
 | `POST /v1/search` | `query`, optional `near`, `bbox`, `lang`, `limit` | Matching places array (empty array `[]` when no matches) |
 | `POST /v1/reverse` | `Point` (`lat`, `lon`) | Closest place returned by Photon (`404 no_result` if none) |
+| `POST /v1/geocode` | Address components (e.g. `locality`, `street`, `house_number`); optional `country_code`, `near`, `bbox`, `lang`, `layers`, `limit` | Ranked structured address candidates |
+| `POST /v1/reverse-search` | `location`, optional `radius_meters`, `lang`, `layers`, `limit` | Nearby indexed candidates and straight-line distance |
+| `POST /v1/snap` | `location`, optional `profile`, `max_distance_meters` | Candidate road coordinate and offset (`404 no_result` if none within tolerance) |
 
 Coordinates use WGS84 decimal degrees (`{"lat":-1.2921,"lon":36.8219}`).
 Distances are integer metres and durations are integer seconds. Supported
@@ -120,6 +124,11 @@ profiles are `auto` (default), `motorcycle`, `motor_scooter`, `truck`,
 `bicycle`, and `pedestrian`. Hard bounds: 16 waypoints, 100 matrix pairs, 256
 trace points, 10 search places, 32 KiB request bodies, and 2 MiB upstream
 responses.
+
+Road snapping does not verify a safe pickup entrance, and route durations are not
+live-traffic ETAs with the standard data release. See the
+[ride-hailing readiness guide](docs/ride-hailing-readiness.md) for a staging
+test and the remaining data and operational requirements.
 
 ## Security, performance, and portability
 
@@ -142,6 +151,10 @@ responses.
 | Document | Contents |
 | --- | --- |
 | [Architecture](docs/architecture.md) | System boundaries, security controls, privacy guarantees, and sizing |
+| [OpenAPI contract](docs/openapi.json) | Machine-readable HTTP request and response schemas |
+| [Geocoding quality](docs/geocoding-quality.md) | Structured address and nearby-place behavior, biases and limits |
+| [Routing quality](docs/routing-quality.md) | Alternate routing, road snapping, and pickup limitations |
+| [Ride-hailing readiness](docs/ride-hailing-readiness.md) | Repeatable Nairobi verification and remaining production gates |
 | [API and CLI reference](docs/api-and-cli.md) | Endpoints, status codes, headers, CLI subcommands, and env vars |
 | [Deployment and operations](docs/deployment-and-operations.md) | Release builds, offline mode, token rotation, TLS, rollback, and licensing |
 | [SDK guides](docs/sdks.md) | Go, TypeScript, Python, and MapLibre GL + PMTiles frontend setup |
@@ -158,6 +171,7 @@ go test -race -cover ./...
 go build ./...
 node --test sdk/typescript/index.test.ts
 PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
+python3 -m unittest discover -s scripts -p 'test_verify_kenya_quality.py' -v
 bash -n scripts/build-release.sh && sh -n deploy/build-timezones.sh
 docker compose --env-file deploy/.env.example -f deploy/compose.yaml --profile search config --quiet
 ```

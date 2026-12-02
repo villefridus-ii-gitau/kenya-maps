@@ -19,6 +19,7 @@ type valhallaRequest struct {
 	Costing        maps.Profile `json:"costing"`
 	Units          string       `json:"units"`
 	DirectionsType string       `json:"directions_type,omitempty"`
+	Alternates     int          `json:"alternates,omitempty"`
 	ShapeFormat    string       `json:"shape_format,omitempty"`
 	Verbose        *bool        `json:"verbose,omitempty"`
 	DateTime       *struct {
@@ -47,24 +48,31 @@ func bounded(value, max float64) bool {
 }
 
 type valhallaRoute struct {
-	Trip struct {
-		Summary valhallaSummary `json:"summary"`
-		Legs    []struct {
-			Summary   valhallaSummary `json:"summary"`
-			Shape     string          `json:"shape"`
-			Maneuvers []struct {
-				valhallaSummary
-				Instruction     string `json:"instruction"`
-				BeginShapeIndex int    `json:"begin_shape_index"`
-				EndShapeIndex   int    `json:"end_shape_index"`
-			} `json:"maneuvers"`
-		} `json:"legs"`
-	} `json:"trip"`
+	Trip       valhallaTrip    `json:"trip"`
+	Alternates json.RawMessage `json:"alternates"`
+}
+
+type valhallaTrip struct {
+	Units   string          `json:"units"`
+	Summary valhallaSummary `json:"summary"`
+	Legs    []struct {
+		Summary   valhallaSummary `json:"summary"`
+		Shape     string          `json:"shape"`
+		Maneuvers []struct {
+			valhallaSummary
+			Instruction     string `json:"instruction"`
+			BeginShapeIndex int    `json:"begin_shape_index"`
+			EndShapeIndex   int    `json:"end_shape_index"`
+		} `json:"maneuvers"`
+	} `json:"legs"`
 }
 
 func (e *Engine) Route(ctx context.Context, input maps.RouteRequest) (maps.Route, error) {
+	if err := input.Validate(); err != nil {
+		return maps.Route{}, err
+	}
 	request := valhallaRequest{
-		Locations: input.Waypoints, Costing: input.Profile,
+		Locations: input.Waypoints, Costing: input.Profile, Alternates: input.Alternates,
 		Units: "kilometers", ShapeFormat: "polyline6", DirectionsType: "none",
 	}
 	if input.IncludeDirections {
@@ -90,12 +98,39 @@ func (e *Engine) findRoute(ctx context.Context, action string, request valhallaR
 	if err := e.callValhalla(ctx, action, request, &response); err != nil {
 		return maps.Route{}, err
 	}
-	summary, err := response.Trip.Summary.travelTime()
-	if err != nil || len(response.Trip.Legs) == 0 || (expectedLegs > 0 && len(response.Trip.Legs) != expectedLegs) {
+	result, err := convertValhallaTrip(response.Trip, expectedLegs)
+	if err != nil {
+		return maps.Route{}, err
+	}
+	// trace_route uses "alternates" for discontinuous fragments, not alternate
+	// directions to the same destination. Preserve the existing match contract.
+	if request.Alternates == 0 || len(response.Alternates) == 0 {
+		return result, nil
+	}
+	var candidates []struct {
+		Trip valhallaTrip `json:"trip"`
+	}
+	if json.Unmarshal(response.Alternates, &candidates) != nil {
 		return maps.Route{}, maps.ErrUnavailable
 	}
-	result := maps.Route{TravelTime: summary, Legs: make([]maps.Leg, 0, len(response.Trip.Legs))}
-	for _, leg := range response.Trip.Legs {
+	for _, candidate := range candidates[:min(request.Alternates, len(candidates))] {
+		alternate, err := convertValhallaTrip(candidate.Trip, expectedLegs)
+		if err != nil {
+			return maps.Route{}, err
+		}
+		result.Alternates = append(result.Alternates, alternate)
+	}
+	return result, nil
+}
+
+func convertValhallaTrip(trip valhallaTrip, expectedLegs int) (maps.Route, error) {
+	summary, err := trip.Summary.travelTime()
+	if err != nil || (trip.Units != "" && trip.Units != "kilometers") || len(trip.Legs) == 0 ||
+		(expectedLegs > 0 && len(trip.Legs) != expectedLegs) {
+		return maps.Route{}, maps.ErrUnavailable
+	}
+	result := maps.Route{TravelTime: summary, Legs: make([]maps.Leg, 0, len(trip.Legs))}
+	for _, leg := range trip.Legs {
 		travel, err := leg.Summary.travelTime()
 		if err != nil || leg.Shape == "" {
 			return maps.Route{}, maps.ErrUnavailable

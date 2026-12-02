@@ -163,6 +163,30 @@ func (c *Client) Reverse(ctx context.Context, location Point) (Place, error) {
 	return call[Place](ctx, c, "reverse", location)
 }
 
+// Geocode searches indexed addresses by their structured components.
+func (c *Client) Geocode(ctx context.Context, request GeocodeRequest) ([]Place, error) {
+	if err := request.Validate(); err != nil {
+		return nil, err
+	}
+	return call[[]Place](ctx, c, "geocode", request)
+}
+
+// ReverseSearch returns indexed places within a radius, with straight-line distances.
+func (c *Client) ReverseSearch(ctx context.Context, request ReverseSearchRequest) ([]Place, error) {
+	if err := request.Validate(); err != nil {
+		return nil, err
+	}
+	return call[[]Place](ctx, c, "reverse-search", request)
+}
+
+// Snap finds a nearby road candidate for the selected travel profile.
+func (c *Client) Snap(ctx context.Context, request SnapRequest) (SnapResult, error) {
+	if err := request.Validate(); err != nil {
+		return SnapResult{}, err
+	}
+	return call[SnapResult](ctx, c, "snap", request)
+}
+
 func call[T any](ctx context.Context, c *Client, method string, request any) (T, error) {
 	var zero T
 	if c == nil || c.http == nil || c.endpoint == nil {

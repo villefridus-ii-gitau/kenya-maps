@@ -1,0 +1,840 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kenya Maps",
+    "version": "1",
+    "description": "Self-hosted mapping gateway. Authenticated operations accept one JSON object up to 32 KiB. Responses include X-Request-Id and Cache-Control: no-store. Static PMTiles and style files are served separately."
+  },
+  "security": [{"bearerAuth": []}],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Check process liveness",
+        "security": [],
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "responses": {
+          "204": {"description": "Healthy."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "ready",
+        "summary": "Check configured engine readiness",
+        "security": [],
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "responses": {
+          "204": {"description": "Healthy."},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/route": {
+      "post": {
+        "operationId": "route",
+        "summary": "Calculate a road route",
+        "description": "Alternatives are supported only for static routing between two waypoints. ETA is an estimate, not proof of live traffic.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RouteRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Primary route and any requested alternatives.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Route"}}}
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NoResult"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/matrix": {
+      "post": {
+        "operationId": "matrix",
+        "summary": "Calculate a travel-time matrix",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MatrixRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Rows in source order.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Matrix"}}}
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NoResult"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/match": {
+      "post": {
+        "operationId": "match",
+        "summary": "Match a GPS trace to the road network",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MatchRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Matched route.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RouteOption"}}}
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NoResult"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/search": {
+      "post": {
+        "operationId": "search",
+        "summary": "Search place names and addresses",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SearchRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Ranked results; empty if no match.",
+            "content": {
+              "application/json": {
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Place"}, "maxItems": 10}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "501": {"$ref": "#/components/responses/NotConfigured"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/reverse": {
+      "post": {
+        "operationId": "reverse",
+        "summary": "Find the closest indexed place",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Point"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Closest place.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Place"}}}
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NoResult"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "501": {"$ref": "#/components/responses/NotConfigured"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/geocode": {
+      "post": {
+        "operationId": "geocode",
+        "summary": "Search by structured address components",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GeocodeRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Ranked results; empty if no match.",
+            "content": {
+              "application/json": {
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Place"}, "maxItems": 10}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "501": {"$ref": "#/components/responses/NotConfigured"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/reverse-search": {
+      "post": {
+        "operationId": "reverseSearch",
+        "summary": "Find indexed places within a radius",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReverseSearchRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Nearby indexed results; empty if none.",
+            "content": {
+              "application/json": {
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Place"}, "maxItems": 10}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "501": {"$ref": "#/components/responses/NotConfigured"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/snap": {
+      "post": {
+        "operationId": "snap",
+        "summary": "Locate a nearby road candidate",
+        "description": "A geometric correlation, not a verified pickup entrance or a confirmation that stopping is legal.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SnapRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Closest eligible road candidate within the configured tolerance.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SnapResult"}}}
+          },
+          "400": {"$ref": "#/components/responses/InvalidInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NoResult"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/JSONRequired"},
+          "429": {"$ref": "#/components/responses/Busy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "501": {"$ref": "#/components/responses/NotConfigured"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Opaque token, 32–256 printable non-space ASCII characters. Keep the token on the server."
+      }
+    },
+    "parameters": {
+      "RequestID": {
+        "name": "X-Request-Id",
+        "in": "header",
+        "required": false,
+        "description": "If valid, echoed by the gateway; otherwise a new ID is generated.",
+        "schema": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"}
+      }
+    },
+    "schemas": {
+      "Point": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "lat": {"type": "number", "minimum": -90, "maximum": 90},
+          "lon": {"type": "number", "minimum": -180, "maximum": 180}
+        },
+        "required": ["lat", "lon"],
+        "description": "WGS84 latitude and longitude, in decimal degrees."
+      },
+      "BoundingBox": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "min_lon": {"type": "number", "minimum": -180, "maximum": 180},
+          "min_lat": {"type": "number", "minimum": -90, "maximum": 90},
+          "max_lon": {"type": "number", "minimum": -180, "maximum": 180},
+          "max_lat": {"type": "number", "minimum": -90, "maximum": 90}
+        },
+        "required": ["min_lon", "min_lat", "max_lon", "max_lat"],
+        "description": "Each minimum must be strictly less than its maximum. Antimeridian-wrapping boxes are unsupported."
+      },
+      "Profile": {
+        "type": "string",
+        "default": "auto",
+        "enum": ["", "auto", "motorcycle", "motor_scooter", "truck", "bicycle", "pedestrian"],
+        "description": "An omitted or empty profile is treated as auto."
+      },
+      "TravelTime": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Distance in whole metres."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Duration in whole seconds."
+          }
+        },
+        "required": ["distance_meters", "duration_seconds"]
+      },
+      "Maneuver": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Distance in whole metres."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Duration in whole seconds."
+          },
+          "instruction": {"type": "string"},
+          "begin_shape_index": {"type": "integer", "minimum": 0},
+          "end_shape_index": {"type": "integer", "minimum": 0}
+        },
+        "required": [
+          "distance_meters",
+          "duration_seconds",
+          "instruction",
+          "begin_shape_index",
+          "end_shape_index"
+        ]
+      },
+      "Leg": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Distance in whole metres."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Duration in whole seconds."
+          },
+          "shape": {"type": "string", "description": "Latitude-first encoded polyline (six decimal places)."},
+          "maneuvers": {"type": "array", "items": {"$ref": "#/components/schemas/Maneuver"}}
+        },
+        "required": ["distance_meters", "duration_seconds", "shape"]
+      },
+      "Route": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Distance in whole metres."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Duration in whole seconds."
+          },
+          "legs": {"type": "array", "items": {"$ref": "#/components/schemas/Leg"}, "minItems": 1},
+          "alternates": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/RouteOption"},
+            "maxItems": 2,
+            "description": "Additional routes in engine order, excluding the primary route. Omitted if none were found."
+          }
+        },
+        "required": ["distance_meters", "duration_seconds", "legs"]
+      },
+      "RouteOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Distance in whole metres."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Duration in whole seconds."
+          },
+          "legs": {"type": "array", "items": {"$ref": "#/components/schemas/Leg"}, "minItems": 1}
+        },
+        "required": ["distance_meters", "duration_seconds", "legs"]
+      },
+      "RouteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "waypoints": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/Point"},
+            "minItems": 2,
+            "maxItems": 16
+          },
+          "profile": {"$ref": "#/components/schemas/Profile"},
+          "include_directions": {"type": "boolean", "default": false},
+          "depart_now": {"type": "boolean", "default": false},
+          "alternates": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0}
+        },
+        "required": ["waypoints"],
+        "if": {"required": ["alternates"], "properties": {"alternates": {"minimum": 1}}},
+        "then": {"properties": {"waypoints": {"maxItems": 2}, "depart_now": {"const": false}}}
+      },
+      "MatrixRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/Point"},
+            "minItems": 1,
+            "maxItems": 100
+          },
+          "targets": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/Point"},
+            "minItems": 1,
+            "maxItems": 100
+          },
+          "profile": {"$ref": "#/components/schemas/Profile"}
+        },
+        "required": ["sources", "targets"],
+        "description": "Total source-target pairs must not exceed 100."
+      },
+      "Matrix": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {"anyOf": [{"$ref": "#/components/schemas/TravelTime"}, {"type": "null"}]}
+            },
+            "description": "Source rows, target columns; null cells are unreachable."
+          }
+        },
+        "required": ["rows"]
+      },
+      "MatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/Point"},
+            "minItems": 2,
+            "maxItems": 256
+          },
+          "profile": {"$ref": "#/components/schemas/Profile"}
+        },
+        "required": ["trace"]
+      },
+      "SearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 512,
+            "description": "Trimmed text must contain at least two Unicode characters and at most 480 UTF-8 bytes; raw maximum 512 bytes. No control characters."
+          },
+          "near": {"anyOf": [{"$ref": "#/components/schemas/Point"}, {"type": "null"}]},
+          "bbox": {"anyOf": [{"$ref": "#/components/schemas/BoundingBox"}, {"type": "null"}]},
+          "lang": {"type": "string", "pattern": "^(?:[a-z]{2})?$", "examples": ["en", "sw"]},
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10,
+            "default": 5,
+            "description": "Omit or use 0 for 5 results."
+          }
+        },
+        "required": ["query"]
+      },
+      "GeocodeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "country_code": {"type": "string", "pattern": "^(?:[A-Za-z]{2})?$"},
+          "region": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "At most 128 UTF-8 bytes; control characters are rejected."
+          },
+          "county": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "At most 128 UTF-8 bytes; control characters are rejected."
+          },
+          "locality": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "At most 128 UTF-8 bytes; control characters are rejected."
+          },
+          "postcode": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "At most 128 UTF-8 bytes; control characters are rejected."
+          },
+          "district": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "At most 128 UTF-8 bytes; control characters are rejected."
+          },
+          "house_number": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "At most 128 UTF-8 bytes; control characters are rejected."
+          },
+          "street": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "At most 128 UTF-8 bytes; control characters are rejected."
+          },
+          "near": {"anyOf": [{"$ref": "#/components/schemas/Point"}, {"type": "null"}]},
+          "bbox": {"anyOf": [{"$ref": "#/components/schemas/BoundingBox"}, {"type": "null"}]},
+          "lang": {"type": "string", "pattern": "^(?:[a-z]{2})?$", "examples": ["en", "sw"]},
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10,
+            "default": 5,
+            "description": "Omit or use 0 for 5 results."
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "house",
+                "street",
+                "locality",
+                "district",
+                "city",
+                "county",
+                "state",
+                "country",
+                "other"
+              ]
+            },
+            "maxItems": 9,
+            "uniqueItems": true
+          }
+        },
+        "anyOf": [
+          {"required": ["region"], "properties": {"region": {"pattern": "\\S"}}},
+          {"required": ["county"], "properties": {"county": {"pattern": "\\S"}}},
+          {"required": ["locality"], "properties": {"locality": {"pattern": "\\S"}}},
+          {"required": ["postcode"], "properties": {"postcode": {"pattern": "\\S"}}},
+          {"required": ["district"], "properties": {"district": {"pattern": "\\S"}}},
+          {"required": ["house_number"], "properties": {"house_number": {"pattern": "\\S"}}},
+          {"required": ["street"], "properties": {"street": {"pattern": "\\S"}}}
+        ],
+        "description": "At least one nonblank address component besides the country code is required."
+      },
+      "ReverseSearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "location": {"$ref": "#/components/schemas/Point"},
+          "radius_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 50000,
+            "default": 500,
+            "description": "Omit or use 0 for 500 metres."
+          },
+          "lang": {"type": "string", "pattern": "^(?:[a-z]{2})?$", "examples": ["en", "sw"]},
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10,
+            "default": 5,
+            "description": "Omit or use 0 for 5 results."
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "house",
+                "street",
+                "locality",
+                "district",
+                "city",
+                "county",
+                "state",
+                "country",
+                "other"
+              ]
+            },
+            "maxItems": 9,
+            "uniqueItems": true
+          }
+        },
+        "required": ["location"]
+      },
+      "SnapRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "location": {"$ref": "#/components/schemas/Point"},
+          "profile": {"$ref": "#/components/schemas/Profile"},
+          "max_distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 100,
+            "description": "Omit or use 0 for 100 metres."
+          }
+        },
+        "required": ["location"]
+      },
+      "SnapResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "location": {"$ref": "#/components/schemas/Point"},
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Straight-line offset to candidate road."
+          },
+          "osm_way_id": {"type": "integer", "minimum": 1, "format": "int64"},
+          "side_of_street": {
+            "type": "string",
+            "enum": ["left", "right", "neither"],
+            "description": "If available, side relative to the matched directed edge."
+          }
+        },
+        "required": ["location", "distance_meters"]
+      },
+      "Place": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "street": {"type": "string"},
+          "house_number": {"type": "string"},
+          "locality": {"type": "string"},
+          "county": {"type": "string"},
+          "region": {"type": "string"},
+          "postcode": {"type": "string"},
+          "country_code": {"type": "string"},
+          "osm_type": {"type": "string"},
+          "location": {"$ref": "#/components/schemas/Point"},
+          "osm_id": {"type": "integer", "format": "int64"},
+          "osm_key": {
+            "type": "string",
+            "description": "OSM classification key when provided by the extended geocoder."
+          },
+          "osm_value": {
+            "type": "string",
+            "description": "OSM classification value when provided by the extended geocoder."
+          },
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64",
+            "description": "Straight-line distance from the requested point, returned by reverse search."
+          }
+        },
+        "required": ["location", "name"]
+      },
+      "Problem": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "invalid_input",
+              "invalid_json",
+              "unauthorized",
+              "no_result",
+              "request_too_large",
+              "json_required",
+              "busy",
+              "not_configured",
+              "internal_error",
+              "unavailable"
+            ]
+          }
+        },
+        "required": ["code"]
+      }
+    },
+    "responses": {
+      "InvalidInput": {
+        "description": "Request JSON is malformed or violates validation.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["invalid_json", "invalid_input"]}},
+              "required": ["code"]
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Bearer token missing or not accepted.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["unauthorized"]}},
+              "required": ["code"]
+            }
+          }
+        },
+        "headers": {"WWW-Authenticate": {"schema": {"type": "string", "const": "Bearer"}}}
+      },
+      "NoResult": {
+        "description": "No eligible result.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["no_result"]}},
+              "required": ["code"]
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "Body exceeds 32 KiB.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["request_too_large"]}},
+              "required": ["code"]
+            }
+          }
+        }
+      },
+      "JSONRequired": {
+        "description": "Content-Type must be application/json.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["json_required"]}},
+              "required": ["code"]
+            }
+          }
+        }
+      },
+      "Busy": {
+        "description": "Gateway is at its concurrency limit.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["busy"]}},
+              "required": ["code"]
+            }
+          }
+        },
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1, "maximum": 1}}}
+      },
+      "NotConfigured": {
+        "description": "Capability is disabled or its upstream is not configured.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["not_configured"]}},
+              "required": ["code"]
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Unexpected internal error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["internal_error"]}},
+              "required": ["code"]
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Gateway is not ready, or upstream was unavailable or returned malformed data.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"code": {"type": "string", "enum": ["unavailable"]}},
+              "required": ["code"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

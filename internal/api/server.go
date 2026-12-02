@@ -30,6 +30,15 @@ type Backend interface {
 	Ready(context.Context) bool
 }
 
+type extendedGeocoder interface {
+	Geocode(context.Context, maps.GeocodeRequest) ([]maps.Place, error)
+	ReverseSearch(context.Context, maps.ReverseSearchRequest) ([]maps.Place, error)
+}
+
+type roadSnapper interface {
+	Snap(context.Context, maps.SnapRequest) (maps.SnapResult, error)
+}
+
 const (
 	maxRequestBytes      = 32 << 10
 	maxRotationTokens    = 4
@@ -116,6 +125,26 @@ func NewWithOptions(opts Options) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/match", private(endpoint(opts.Backend.Match)))
 	mux.HandleFunc("POST /v1/search", private(endpoint(opts.Backend.Search)))
 	mux.HandleFunc("POST /v1/reverse", private(endpoint(opts.Backend.Reverse)))
+	geocoder, _ := opts.Backend.(extendedGeocoder)
+	mux.HandleFunc("POST /v1/geocode", private(endpoint(func(ctx context.Context, in maps.GeocodeRequest) ([]maps.Place, error) {
+		if geocoder == nil {
+			return nil, maps.ErrNotConfigured
+		}
+		return geocoder.Geocode(ctx, in)
+	})))
+	mux.HandleFunc("POST /v1/reverse-search", private(endpoint(func(ctx context.Context, in maps.ReverseSearchRequest) ([]maps.Place, error) {
+		if geocoder == nil {
+			return nil, maps.ErrNotConfigured
+		}
+		return geocoder.ReverseSearch(ctx, in)
+	})))
+	snapper, _ := opts.Backend.(roadSnapper)
+	mux.HandleFunc("POST /v1/snap", private(endpoint(func(ctx context.Context, in maps.SnapRequest) (maps.SnapResult, error) {
+		if snapper == nil {
+			return maps.SnapResult{}, maps.ErrNotConfigured
+		}
+		return snapper.Snap(ctx, in)
+	})))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()

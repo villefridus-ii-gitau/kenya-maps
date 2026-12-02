@@ -1,0 +1,13 @@
+{
+  "id": "nairobi-example-unverified",
+  "search": [
+    {"id":"westlands", "query":"Westlands Nairobi", "names":["Westlands"], "point":{"lat":-1.267,"lon":36.807}, "radius_m":3000},
+    {"id":"uhuru-park", "query":"Uhuru Park", "names":["Uhuru Park"], "point":{"lat":-1.289,"lon":36.817}, "radius_m":1000}
+  ],
+  "reverse": {"lat":-1.2921,"lon":36.8219},
+  "reverse_radius_m": 800,
+  "origin": {"lat":-1.2921,"lon":36.8219},
+  "destination": {"lat":-1.2647,"lon":36.8019},
+  "endpoint_radius_m": 250,
+  "trace": [{"lat":-1.2921,"lon":36.8219},{"lat":-1.2895,"lon":36.8190}]
+}

@@ -34,7 +34,7 @@ client, err := maps.NewClient(maps.Config{
 ```
 
 Available methods: `Health`, `Ready`, `Route`, `Matrix`, `Match`, `Search`,
-`Reverse`, `CloseIdleConnections`.
+`Reverse`, `Geocode`, `ReverseSearch`, `Snap`, `CloseIdleConnections`.
 Geometry helpers: `HaversineMeters(a, b)`, `DecodePolyline6(shape)`,
 `KenyaBounds`.
 
@@ -57,6 +57,8 @@ const route = await client.route({
 });
 
 const places = await client.search({ query: 'Westlands', bbox: KENYA_BOUNDS, lang: 'en' });
+const nearby = await client.reverseSearch({ location: { lat: -1.2921, lon: 36.8219 }, radius_meters: 250 });
+const snapped = await client.snap({ location: { lat: -1.2921, lon: 36.8219 }, max_distance_meters: 75 });
 ```
 
 For browser MapLibre GL + PMTiles integration:
@@ -80,6 +82,9 @@ client = KenyaMapsClient("https://maps-api.example.org", token, timeout=2.0)
 
 route = client.route([Point(-1.2921, 36.8219), Point(-1.2647, 36.8019)], profile="auto")
 places = client.search("Westlands", bbox=KENYA_BOUNDS, lang="en", limit=5)
+addresses = client.geocode(country_code="KE", locality="Nairobi", street="Kenyatta Avenue")
+nearby = client.reverse_search(Point(-1.2921, 36.8219), radius_meters=250)
+snapped = client.snap(Point(-1.2921, 36.8219), max_distance_meters=75)
 ```
 
 Runnable examples for all three languages live in `examples/`.

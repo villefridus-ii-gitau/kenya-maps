@@ -2,6 +2,8 @@
 
 ## HTTP API
 
+See the [OpenAPI contract](openapi.json) for machine-readable schemas.
+
 Every response includes:
 
 - `Cache-Control: no-store`
@@ -39,11 +41,16 @@ turn-by-turn maneuvers.
   ],
   "profile": "auto",
   "include_directions": true,
-  "depart_now": false
+  "depart_now": false,
+  "alternates": 2
 }
 ```
 
-Limits: 2–16 waypoints. Profiles: `auto`, `motorcycle`, `motor_scooter`,
+Limits: 2–16 waypoints. Set `alternates` to 1 or 2 to request up to that
+many additional options, only with exactly two waypoints and `depart_now`
+omitted or false. The best route remains at the top level; alternatives are
+listed under the optional `alternates` response field. Fewer alternatives
+may exist. Profiles: `auto`, `motorcycle`, `motor_scooter`,
 `truck`, `bicycle`, `pedestrian`.
 
 #### `POST /v1/matrix`
@@ -95,6 +102,45 @@ when none is found).
 {"lat": -1.2921, "lon": 36.8219}
 ```
 
+#### `POST /v1/geocode`
+Searches indexed addresses by component. Supply at least one of `region`,
+`county`, `locality`, `postcode`, `district`, `house_number`, or `street`.
+A component can contain at most 128 UTF-8 bytes. Optional `country_code` is
+two ASCII letters; `near` biases results and `bbox` constrains them.
+
+```json
+{"country_code":"KE","locality":"Nairobi","street":"Kenyatta Avenue","limit":5}
+```
+
+Returns a ranked list, or `[]`. Optional `osm_key` and `osm_value` describe
+the underlying feature when available. Does not guarantee a rooftop or an entrance.
+
+#### `POST /v1/reverse-search`
+Returns nearby indexed places and their straight-line `distance_meters`, or
+`[]` if none qualify. Use `radius_meters` from 1 to 50,000 (omitted or 0
+defaults to 500 m).
+
+```json
+{"location":{"lat":-1.2921,"lon":36.8219},"radius_meters":250,"limit":5}
+```
+
+Both new geocoders accept optional `lang` (two lowercase letters), `limit`
+(0–10, default 5), and unique `layers` chosen from `house`, `street`,
+`locality`, `district`, `city`, `county`, `state`, `country`, and `other`.
+
+#### `POST /v1/snap`
+Finds a profile-compatible road-edge candidate for a single location and
+returns its `location` and integer `distance_meters`. Optional metadata:
+`osm_way_id` and `side_of_street` (`left`, `right`, or `neither` relative
+to the edge's direction). Use `max_distance_meters` from 1 to 1,000 (omitted
+or 0 defaults to 100 m). No nearby candidate returns `404 no_result`.
+
+```json
+{"location":{"lat":-1.2921,"lon":36.8219},"profile":"auto","max_distance_meters":75}
+```
+
+A snap is not evidence that the road is an entrance or a legal stopping place.
+
 ### Error status codes
 
 | HTTP status | `code` | Client sentinel |
@@ -126,7 +172,7 @@ kenya-maps version    # Print build version
 | `KENYA_MAPS_PREVIOUS_TOKEN_FILE` | — | Optional secondary token file for zero-downtime rotation |
 | `KENYA_MAPS_PREVIOUS_TOKEN` | — | Optional literal previous token (mutually exclusive with `*_FILE`) |
 | `KENYA_MAPS_VALHALLA_URL` | (required) | Valhalla base URL |
-| `KENYA_MAPS_PHOTON_URL` | — | Optional Photon base URL (unset returns 501 for search/reverse) |
+| `KENYA_MAPS_PHOTON_URL` | — | Optional Photon base URL (unset returns 501 for search, geocode, reverse, and reverse-search) |
 | `KENYA_MAPS_PRIVATE_HTTP` | `false` | Allow plaintext HTTP to validated private/internal engine hosts |
 | `KENYA_MAPS_CONCURRENCY` | `8` | Max in-flight `/v1` calls (1–64) |
 | `KENYA_MAPS_ENGINE_TIMEOUT` | `1500ms` | Per-upstream call timeout (`(0, 15s]`) |

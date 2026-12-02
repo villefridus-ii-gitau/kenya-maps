@@ -156,3 +156,40 @@ test('client handles API contracts, redirects, oversized responses, and status c
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('ride-hailing methods send their versioned wire requests', async () => {
+  const point = { lat: -1.28, lon: 36.81 };
+  const points = [point, { lat: -1.31, lon: 36.83 }];
+  const route = { distance_meters: 500, duration_seconds: 80, legs: [{ distance_meters: 500, duration_seconds: 80, shape: 'abc' }] };
+  const calls: Array<[string, unknown]> = [];
+  const client = new KenyaMapsClient({
+    baseUrl: 'https://maps.example.org',
+    token: TOKEN,
+    fetchImpl: async (url, init) => {
+      const path = String(url).split('/v1/')[1];
+      calls.push([path, JSON.parse(String(init?.body))]);
+      const responses: Record<string, unknown> = {
+        route: { ...route, alternates: [route] },
+        geocode: [{ location: point, name: 'Nairobi', osm_key: 'place' }],
+        'reverse-search': [{ location: point, name: 'Nairobi', distance_meters: 0 }],
+        snap: { location: point, distance_meters: 5, osm_way_id: 42, side_of_street: 'left' },
+      };
+      return Response.json(responses[path]);
+    },
+  });
+  assert.equal((await client.route({ waypoints: points, alternates: 1 })).alternates?.[0].duration_seconds, 80);
+  assert.equal((await client.geocode({ locality: 'Nairobi', country_code: 'KE' }))[0].osm_key, 'place');
+  assert.equal((await client.reverseSearch({ location: point, layers: ['city'], radius_meters: 250 }))[0].distance_meters, 0);
+  assert.equal((await client.snap({ location: point, max_distance_meters: 20 })).osm_way_id, 42);
+  assert.deepEqual(calls, [
+    ['route', { waypoints: points, alternates: 1 }],
+    ['geocode', { locality: 'Nairobi', country_code: 'KE' }],
+    ['reverse-search', { location: point, layers: ['city'], radius_meters: 250 }],
+    ['snap', { location: point, max_distance_meters: 20 }],
+  ]);
+  await assert.rejects(() => client.route({ waypoints: points, alternates: 1, depart_now: true }), KenyaMapsError);
+  await assert.rejects(() => client.geocode({ country_code: 'KE' }), KenyaMapsError);
+  await assert.rejects(() => client.reverseSearch({ location: point, layers: ['city', 'city'] }), KenyaMapsError);
+  await assert.rejects(() => client.snap({ location: point, max_distance_meters: 1001 }), KenyaMapsError);
+  assert.equal(calls.length, 4);
+});

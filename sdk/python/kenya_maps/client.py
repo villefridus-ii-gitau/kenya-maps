@@ -13,9 +13,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from unicodedata import category
 from typing import Any, List, Optional, Sequence
 
 MAX_WAYPOINTS = 16
+MAX_ROUTE_ALTERNATES = 2
 MAX_MATRIX_PAIRS = 100
 MAX_TRACE_POINTS = 256
 MAX_PLACES = 10
@@ -144,6 +146,7 @@ class Route:
     distance_meters: int
     duration_seconds: int
     legs: tuple[Leg, ...]
+    alternates: tuple[Route, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,33 @@ class Place:
     country_code: str = ""
     osm_type: str = ""
     osm_id: int = 0
+    osm_key: str = ""
+    osm_value: str = ""
+    distance_meters: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class SnapResult:
+    location: Point
+    distance_meters: int
+    osm_way_id: int = 0
+    side_of_street: str = ""
+
+
+def _validate_integer_limit(value: Optional[int], maximum: int, field: str) -> None:
+    if value is not None and (type(value) is not int or not (0 <= value <= maximum)):
+        raise InvalidInputError(f"{field} must be an integer from 0 to {maximum}")
+
+
+def _validate_geocode_options(lang: Optional[str], limit: Optional[int], layers: Sequence[str]) -> None:
+    known = frozenset(("house", "street", "locality", "district", "city", "county", "state", "country", "other"))
+    _validate_integer_limit(limit, MAX_PLACES, "limit")
+    if lang and not _LANG_RE.fullmatch(lang):
+        raise InvalidInputError("lang must be a 2-letter lowercase ISO code")
+    if len(layers) > len(known) or any(not isinstance(layer, str) or layer not in known for layer in layers):
+        raise InvalidInputError("invalid place layers")
+    if len(set(layers)) != len(layers):
+        raise InvalidInputError("duplicate place layers")
 
 
 def _has_control_chars(value: str) -> bool:
@@ -353,6 +383,7 @@ class KenyaMapsClient:
         profile: Optional[str] = None,
         include_directions: bool = False,
         depart_now: bool = False,
+        alternates: int = 0,
     ) -> Route:
         if not (2 <= len(waypoints) <= MAX_WAYPOINTS):
             raise InvalidInputError(f"expected 2 to {MAX_WAYPOINTS} waypoints")
@@ -365,6 +396,12 @@ class KenyaMapsClient:
             payload["include_directions"] = True
         if depart_now:
             payload["depart_now"] = True
+        if type(alternates) is not int or not (0 <= alternates <= MAX_ROUTE_ALTERNATES) or (
+            alternates > 0 and (len(waypoints) != 2 or depart_now)
+        ):
+            raise InvalidInputError("alternatives require two waypoints, static costing and a count from 0 to 2")
+        if alternates:
+            payload["alternates"] = alternates
         data = self._call("route", payload)
         return self._parse_route(data)
 
@@ -454,6 +491,94 @@ class KenyaMapsClient:
         data = self._call("reverse", location.to_dict())
         return self._parse_place(data)
 
+    def geocode(
+        self, *, country_code: str = "", region: str = "", county: str = "",
+        locality: str = "", postcode: str = "", district: str = "",
+        house_number: str = "", street: str = "", near: Optional[Point] = None,
+        bbox: Optional[BoundingBox] = None, lang: Optional[str] = None,
+        limit: Optional[int] = None, layers: Sequence[str] = (),
+    ) -> list[Place]:
+        fields = {
+            "country_code": country_code, "region": region, "county": county,
+            "locality": locality, "postcode": postcode, "district": district,
+            "house_number": house_number, "street": street,
+        }
+        _validate_geocode_options(lang, limit, layers)
+        if country_code and re.fullmatch(r"[A-Za-z]{2}", country_code) is None:
+            raise InvalidInputError("country_code must be a 2-letter country code")
+        components = [value for key, value in fields.items() if key != "country_code"]
+        try:
+            invalid = any(len(value.encode("utf-8")) > 128 or any(category(ch) == "Cc" for ch in value)
+                          for value in components)
+        except (AttributeError, UnicodeError) as exc:
+            raise InvalidInputError("invalid address components") from exc
+        if invalid or not any(value.strip() for value in components):
+            raise InvalidInputError("invalid address components")
+        payload: dict[str, Any] = {key: value for key, value in fields.items() if value}
+        if near is not None:
+            payload["near"] = near.to_dict()
+        if bbox is not None:
+            payload["bbox"] = bbox.to_dict()
+        if lang is not None:
+            payload["lang"] = lang
+        if limit is not None:
+            payload["limit"] = limit
+        if layers:
+            payload["layers"] = list(layers)
+        return self._call_places("geocode", payload)
+
+    def reverse_search(
+        self, location: Point, *, radius_meters: Optional[int] = None,
+        lang: Optional[str] = None, limit: Optional[int] = None,
+        layers: Sequence[str] = (),
+    ) -> list[Place]:
+        payload: dict[str, Any] = {"location": location.to_dict()}
+        _validate_geocode_options(lang, limit, layers)
+        _validate_integer_limit(radius_meters, 50_000, "radius_meters")
+        if radius_meters is not None:
+            payload["radius_meters"] = radius_meters
+        if lang is not None:
+            payload["lang"] = lang
+        if limit is not None:
+            payload["limit"] = limit
+        if layers:
+            payload["layers"] = list(layers)
+        return self._call_places("reverse-search", payload)
+
+    def _call_places(self, method: str, payload: dict[str, Any]) -> list[Place]:
+        data = self._call(method, payload)
+        if not isinstance(data, list):
+            raise UnavailableError("invalid places response")
+        return [self._parse_place(item) for item in data]
+
+    def snap(
+        self, location: Point, *, profile: Optional[str] = None,
+        max_distance_meters: Optional[int] = None,
+    ) -> SnapResult:
+        payload: dict[str, Any] = {"location": location.to_dict()}
+        if profile is not None:
+            if profile not in PROFILES:
+                raise InvalidInputError("unsupported routing profile")
+            payload["profile"] = profile
+        _validate_integer_limit(max_distance_meters, 1000, "max_distance_meters")
+        if max_distance_meters is not None:
+            payload["max_distance_meters"] = max_distance_meters
+        data = self._call("snap", payload)
+        if not isinstance(data, dict) or not isinstance(data.get("location"), dict):
+            raise UnavailableError("invalid snap response")
+        position = data["location"]
+        try:
+            snapped = Point(lat=float(position["lat"]), lon=float(position["lon"]))
+            snapped.validate()
+            meters = data["distance_meters"]
+            way = data.get("osm_way_id", 0)
+            side = data.get("side_of_street", "")
+            if type(meters) is not int or meters < 0 or type(way) is not int or way < 0 or not isinstance(side, str):
+                raise ValueError("invalid snap metadata")
+        except (KeyError, TypeError, ValueError, InvalidInputError) as exc:
+            raise UnavailableError("invalid snap response") from exc
+        return SnapResult(snapped, meters, way, side)
+
     def _probe(self, path: str) -> None:
         req = urllib.request.Request(
             f"{self._base_url}/{path}",
@@ -541,7 +666,7 @@ class KenyaMapsClient:
         return raw
 
     @staticmethod
-    def _parse_route(data: Any) -> Route:
+    def _parse_route(data: Any, *, allow_alternates: bool = True) -> Route:
         if not isinstance(data, dict) or not isinstance(data.get("legs"), list):
             raise UnavailableError("invalid route response")
         legs = []
@@ -564,7 +689,13 @@ class KenyaMapsClient:
                     maneuvers=maneuvers,
                 )
             )
+        alternates = data.get("alternates", [])
+        if not isinstance(alternates, list) or len(alternates) > MAX_ROUTE_ALTERNATES or (
+            alternates and not allow_alternates
+        ):
+            raise UnavailableError("invalid route alternatives response")
         return Route(
+            alternates=tuple(KenyaMapsClient._parse_route(item, allow_alternates=False) for item in alternates),
             distance_meters=int(data["distance_meters"]),
             duration_seconds=int(data["duration_seconds"]),
             legs=tuple(legs),
@@ -587,4 +718,7 @@ class KenyaMapsClient:
             country_code=str(data.get("country_code", "")),
             osm_type=str(data.get("osm_type", "")),
             osm_id=int(data.get("osm_id", 0)),
+            osm_key=str(data.get("osm_key", "")),
+            osm_value=str(data.get("osm_value", "")),
+            distance_meters=int(data["distance_meters"]) if data.get("distance_meters") is not None else None,
         )

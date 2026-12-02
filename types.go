@@ -22,17 +22,18 @@ var (
 )
 
 const (
-	MaxWaypoints      = 16
-	MaxMatrixPairs    = 100
-	MaxTracePoints    = 256
-	MaxPlaces         = 10
-	MaxQueryBytes     = 480
-	MaxRawQueryBytes  = 512
-	MinQueryRunes     = 2
-	MinTokenLength    = 32
-	MaxTokenLength    = 256
-	maxPolylinePoints = 200_000
-	earthRadiusMeters = 6_371_000.0
+	MaxWaypoints       = 16
+	MaxRouteAlternates = 2
+	MaxMatrixPairs     = 100
+	MaxTracePoints     = 256
+	MaxPlaces          = 10
+	MaxQueryBytes      = 480
+	MaxRawQueryBytes   = 512
+	MinQueryRunes      = 2
+	MinTokenLength     = 32
+	MaxTokenLength     = 256
+	maxPolylinePoints  = 200_000
+	earthRadiusMeters  = 6_371_000.0
 )
 
 // KenyaBounds is the approximate WGS84 bounding box covering Kenya.
@@ -149,11 +150,16 @@ type RouteRequest struct {
 	Profile           Profile `json:"profile,omitempty"`
 	IncludeDirections bool    `json:"include_directions,omitempty"`
 	DepartNow         bool    `json:"depart_now,omitempty"`
+	// Alternates requests up to two additional static point-to-point routes.
+	Alternates int `json:"alternates,omitempty"`
 }
 
 func (r RouteRequest) Validate() error {
 	if err := validatePoints(r.Waypoints, 2, MaxWaypoints); err != nil {
 		return err
+	}
+	if r.Alternates < 0 || r.Alternates > MaxRouteAlternates || (r.Alternates > 0 && (len(r.Waypoints) != 2 || r.DepartNow)) {
+		return fmt.Errorf("%w: alternatives require two waypoints, static costing, and a count from 0 to %d", ErrInvalidInput, MaxRouteAlternates)
 	}
 	return r.Profile.Validate()
 }
@@ -166,6 +172,8 @@ type TravelTime struct {
 type Route struct {
 	TravelTime
 	Legs []Leg `json:"legs"`
+	// Alternates excludes the best route and is omitted if none were found.
+	Alternates []Route `json:"alternates,omitempty"`
 }
 
 type Leg struct {
@@ -256,17 +264,20 @@ func isValidLangCode(lang string) bool {
 }
 
 type Place struct {
-	Location    Point  `json:"location"`
-	Name        string `json:"name"`
-	Street      string `json:"street,omitempty"`
-	HouseNumber string `json:"house_number,omitempty"`
-	Locality    string `json:"locality,omitempty"`
-	County      string `json:"county,omitempty"`
-	Region      string `json:"region,omitempty"`
-	Postcode    string `json:"postcode,omitempty"`
-	CountryCode string `json:"country_code,omitempty"`
-	OSMType     string `json:"osm_type,omitempty"`
-	OSMID       int64  `json:"osm_id,omitempty"`
+	Location       Point  `json:"location"`
+	Name           string `json:"name"`
+	Street         string `json:"street,omitempty"`
+	HouseNumber    string `json:"house_number,omitempty"`
+	Locality       string `json:"locality,omitempty"`
+	County         string `json:"county,omitempty"`
+	Region         string `json:"region,omitempty"`
+	Postcode       string `json:"postcode,omitempty"`
+	CountryCode    string `json:"country_code,omitempty"`
+	OSMType        string `json:"osm_type,omitempty"`
+	OSMID          int64  `json:"osm_id,omitempty"`
+	OSMKey         string `json:"osm_key,omitempty"`
+	OSMValue       string `json:"osm_value,omitempty"`
+	DistanceMeters *int   `json:"distance_meters,omitempty"`
 }
 
 // HaversineMeters returns the great-circle distance in metres between two WGS84 points.

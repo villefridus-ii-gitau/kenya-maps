@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from kenya_maps import (
     KENYA_BOUNDS,
@@ -180,6 +181,39 @@ class KenyaMapsPythonSDKTest(unittest.TestCase):
         _StubHandler.mode = "busy"
         with self.assertRaises(BusyError):
             client.route([Point(-1.29, 36.82), Point(-1.26, 36.80)])
+
+
+    def test_ride_hailing_wire_contracts(self) -> None:
+        client = KenyaMapsClient(self.base_url, TOKEN)
+        point = Point(-1.28, 36.81)
+        points = [point, Point(-1.31, 36.83)]
+        known = {"location": point.to_dict(), "name": "Nairobi", "osm_key": "place"}
+        route = {"distance_meters": 500, "duration_seconds": 80, "legs": []}
+        with patch.object(client, "_call", side_effect=[
+            {**route, "alternates": [route]},
+            [known],
+            [{**known, "distance_meters": 0}],
+            {"location": point.to_dict(), "distance_meters": 5, "osm_way_id": 42, "side_of_street": "left"},
+        ]) as wire:
+            self.assertEqual(client.route(points, alternates=1).alternates[0].duration_seconds, 80)
+            self.assertEqual(client.geocode(country_code="KE", locality="Nairobi")[0].osm_key, "place")
+            self.assertEqual(client.reverse_search(point, radius_meters=250, layers=["city"])[0].distance_meters, 0)
+            self.assertEqual(client.snap(point, max_distance_meters=20).osm_way_id, 42)
+            self.assertEqual([call.args for call in wire.call_args_list], [
+                ("route", {"waypoints": [p.to_dict() for p in points], "alternates": 1}),
+                ("geocode", {"country_code": "KE", "locality": "Nairobi"}),
+                ("reverse-search", {"location": point.to_dict(), "layers": ["city"], "radius_meters": 250}),
+                ("snap", {"location": point.to_dict(), "max_distance_meters": 20}),
+            ])
+            with self.assertRaises(InvalidInputError):
+                client.route(points, depart_now=True, alternates=1)
+            with self.assertRaises(InvalidInputError):
+                client.geocode(country_code="KE")
+            with self.assertRaises(InvalidInputError):
+                client.reverse_search(point, layers=["city", "city"])
+            with self.assertRaises(InvalidInputError):
+                client.snap(point, max_distance_meters=1001)
+            self.assertEqual(wire.call_count, 4)
 
 
 if __name__ == "__main__":

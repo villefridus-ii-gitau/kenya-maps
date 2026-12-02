@@ -159,12 +159,13 @@ func NewWithOptions(opts Options) (http.Handler, error) {
 
 		rec := &statusRecorder{ResponseWriter: w}
 		defer func() {
+			method, route := requestLogLabels(r)
 			if recovered := recover(); recovered != nil {
 				if opts.Logger != nil {
 					opts.Logger.Error("maps handler panic",
 						"request_id", reqID,
-						"method", r.Method,
-						"path", r.URL.Path,
+						"method", method,
+						"path", route,
 					)
 				}
 				if !rec.wroteHeader {
@@ -177,11 +178,11 @@ func NewWithOptions(opts Options) (http.Handler, error) {
 					status = http.StatusOK
 				}
 				// Log only method, route path, status, duration, and request_id:
-				// never log query parameters, request bodies, coordinates, or credentials.
+				// never log raw paths, query parameters, or request bodies.
 				opts.Logger.Info("maps request",
 					"request_id", reqID,
-					"method", r.Method,
-					"path", r.URL.Path,
+					"method", method,
+					"path", route,
 					"status", status,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
@@ -207,70 +208,97 @@ func authorizeBearer(header string, tokenHashes [][32]byte) bool {
 }
 
 type readyProbe struct {
-	check func(context.Context) bool
-	ttl   time.Duration
+	check   func(context.Context) bool
+	ttl     time.Duration
+	timeout time.Duration
 
 	mu       sync.Mutex
 	hasCache bool
 	cached   bool
 	expiry   time.Time
-	inflight chan struct{}
-	result   bool
+	inflight *readyFlight
+}
+
+type readyFlight struct {
+	done chan struct{}
+	ok   bool // Written before done closes; immutable once published.
 }
 
 func newReadyProbe(check func(context.Context) bool, ttl time.Duration) *readyProbe {
-	return &readyProbe{check: check, ttl: ttl}
+	return &readyProbe{check: check, ttl: ttl, timeout: 2 * time.Second}
 }
 
 func (p *readyProbe) Check(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	p.mu.Lock()
 	if p.ttl > 0 && p.hasCache && time.Now().Before(p.expiry) {
 		ok := p.cached
 		p.mu.Unlock()
 		return ok
 	}
-	if ch := p.inflight; ch != nil {
-		p.mu.Unlock()
-		select {
-		case <-ch:
-			p.mu.Lock()
-			ok := p.result
-			p.mu.Unlock()
-			return ok
-		case <-ctx.Done():
-			return false
-		}
+	flight := p.inflight
+	if flight == nil {
+		flight = &readyFlight{done: make(chan struct{})}
+		p.inflight = flight
+		go p.run(flight)
 	}
-	ch := make(chan struct{})
-	p.inflight = ch
 	p.mu.Unlock()
 
-	go func() {
-		probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		ok := p.check(probeCtx)
-		cancel()
-
-		p.mu.Lock()
-		p.result = ok
-		if p.ttl > 0 {
-			p.cached = ok
-			p.hasCache = true
-			p.expiry = time.Now().Add(p.ttl)
-		}
-		p.inflight = nil
-		close(ch)
-		p.mu.Unlock()
-	}()
-
 	select {
-	case <-ch:
-		p.mu.Lock()
-		ok := p.result
-		p.mu.Unlock()
-		return ok
+	case <-flight.done:
+		return flight.ok
 	case <-ctx.Done():
 		return false
 	}
+}
+
+func (p *readyProbe) run(flight *readyFlight) {
+	// The worker is shared by concurrent readiness requests. Cancellation of
+	// one request must not cancel the checks for other waiting callers.
+	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+	defer cancel()
+	ok := p.safeCheck(ctx)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	flight.ok = ok
+	if p.ttl > 0 {
+		p.cached = ok
+		p.hasCache = true
+		p.expiry = time.Now().Add(p.ttl)
+	}
+	p.inflight = nil
+	close(flight.done)
+}
+
+func (p *readyProbe) safeCheck(ctx context.Context) (ok bool) {
+	// This runs outside the HTTP handler's panic recovery. A provider bug must
+	// fail this probe closed, not crash the process or strand other waiters.
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	return p.check(ctx) && ctx.Err() == nil
+}
+
+func requestLogLabels(r *http.Request) (method, route string) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodConnect, http.MethodTrace:
+		method = r.Method
+	default:
+		method = "OTHER"
+	}
+	// Every registered pattern is a fixed method and path. An unmatched
+	// request may carry user-supplied data in the path, so never log URL.Path.
+	_, route, ok := strings.Cut(r.Pattern, " ")
+	if !ok {
+		route = "unmatched"
+	}
+	return method, route
 }
 
 type statusRecorder struct {

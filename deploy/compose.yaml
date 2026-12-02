@@ -82,7 +82,7 @@ services:
     command: [serve, -data-dir, /search, -listen-ip, 0.0.0.0, -max-results, "10", -query-timeout, "1"]
     volumes:
       - type: bind
-        source: "${MAPS_RELEASE_DIR:?set MAPS_RELEASE_DIR}/search"
+        source: "${MAPS_SEARCH_RUNTIME_DIR:-${MAPS_RELEASE_DIR:?set MAPS_RELEASE_DIR}/search}"
         target: /search
         bind:
           create_host_path: false

@@ -81,14 +81,36 @@ each new replica to report HTTP 204 before routing to it.
    `MAPS_TOKEN_FILE` set to the new file. Verify the previous token gets HTTP
    401, then remove it from the deployment environment and secret store.
 
+## Photon data custody
+
+New searchable releases include every regular file in the Photon index in
+`SHA256SUMS`. Verify the pristine tree before starting Photon. Older manifests
+do not retroactively cover the index; rebuild to get the expanded coverage.
+
+For production, take a dedicated writable working copy after verification:
+
+```sh
+mkdir -p /srv/kenya-maps/photon-work
+# Use a new, nonexistent destination for each release or replica.
+cp -a /srv/kenya-maps/releases/kenya-2026-12-01/search \
+  /srv/kenya-maps/photon-work/kenya-2026-12-01
+```
+
+Set `MAPS_SEARCH_RUNTIME_DIR` to that absolute path in `deploy/.env`, and
+make sure the copy is writable by `MAPS_UID:MAPS_GID`. This keeps the source
+release verifiable after Photon writes runtime metadata and lock files. If
+the variable is unset, Compose mounts the release's own `search/` directory
+for backward compatibility, and that directory may no longer match the
+build-time checksums once serving starts. Never share a writable search
+directory across Photon instances.
+
 ## Release promotion and rollback
 
 - Keep the previous public basemap URL active until browser clients finish
   reloading the new `style.json`.
-- Photon writes lock/index metadata to `/search` while serving. Never share one
-  live `/search` directory across two Photon containers; build a fresh release
-  directory for every upgrade and keep the prior release intact for rollback by
-  pointing `MAPS_RELEASE_DIR` back to it.
+- Preserve the previous release and its verified Photon source. For rollback,
+  point `MAPS_RELEASE_DIR` back to it, and set `MAPS_SEARCH_RUNTIME_DIR` to
+  the matching dedicated working copy (or create a fresh copy).
 
 ## Sizing and monitoring
 

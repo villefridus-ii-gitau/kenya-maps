@@ -183,13 +183,7 @@ printf '%s\n' \
     "planetiler_image=$planetiler_image" \
     "photon_image=$photon_image" \
     > "$staging/BUILD-MANIFEST"
-(
-    cd -- "$staging"
-    "${hash_command[@]}" \
-        BUILD-MANIFEST \
-        routing/valhalla_tiles.tar routing/valhalla.json routing/timezones.sqlite routing/admins.sqlite \
-        public/kenya.pmtiles public/style.json > SHA256SUMS
-)
+bash "$repo_dir/scripts/write-release-checksums.sh" "$staging" "$search_enabled"
 chmod 0755 "$staging"
 chmod 0755 "$staging/public"
 chmod 0644 "$staging/BUILD-MANIFEST" "$staging/SHA256SUMS" "$staging/public/kenya.pmtiles" "$staging/public/style.json"

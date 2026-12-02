@@ -89,3 +89,4 @@ jobs:
       - run: bash -n scripts/build-release.sh && sh -n deploy/build-timezones.sh
       - run: python3 -m json.tool deploy/style.json >/dev/null
       - run: bash scripts/verify-compose.sh
+      - run: bash scripts/test-release-checksums.sh

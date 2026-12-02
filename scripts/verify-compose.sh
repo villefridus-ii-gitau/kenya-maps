@@ -11,6 +11,7 @@ compose+=(--env-file deploy/.env.example -f deploy/compose.yaml)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export MAPS_PHOTON_URL= MAPS_STOP_GRACE_PERIOD=15s
+export MAPS_SEARCH_RUNTIME_DIR=/test/photon-work
 
 "${compose[@]}" config --format json > "$tmp/routing.json"
 "${compose[@]}" -f deploy/compose.search.yaml --profile search config \
@@ -39,6 +40,8 @@ assert "photon" not in routing
 assert routing["maps"]["environment"]["KENYA_MAPS_PHOTON_URL"] == ""
 assert search["maps"]["environment"]["KENYA_MAPS_PHOTON_URL"] == "http://photon:2322"
 assert set(search["maps"]["depends_on"]) == {"valhalla", "photon"}
+photon_volume = next(v for v in search["photon"]["volumes"] if v["target"] == "/search")
+assert photon_volume["source"] == "/test/photon-work"
 assert search["maps"]["stop_grace_period"] in ("15s", 15_000_000_000)
 assert "KENYA_MAPS_PREVIOUS_TOKEN_FILE" not in search["maps"]["environment"]
 assert rotation["maps"]["environment"]["KENYA_MAPS_PREVIOUS_TOKEN_FILE"] == "/run/maps-api-previous-token"

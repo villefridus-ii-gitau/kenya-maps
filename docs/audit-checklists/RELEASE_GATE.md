@@ -23,7 +23,8 @@ a code or data release.
 
 ## Container and data release integrity
 - [ ] Are all container images and the Photon JAR / timezone archive digest-pinned?
-- [ ] Does `sha256sum -c SHA256SUMS` pass on the serving host?
+- [ ] Does `sha256sum -c SHA256SUMS` pass on the serving host before deployment, including the pristine Photon index for searchable releases?
+- [ ] Does each production Photon instance have its own writable working copy outside the verified release tree?
 - [ ] Are all runtime containers read-only, non-root, `cap_drop: [ALL]`, `no-new-privileges:true`, with `mem_limit`, `memswap_limit`, and `pids_limit`?
 - [ ] Are host ports bound exclusively to `127.0.0.1` behind TLS termination?
 - [ ] Does `Range: bytes=0-126` on `kenya.pmtiles` return `HTTP 206` with `gzip off`?

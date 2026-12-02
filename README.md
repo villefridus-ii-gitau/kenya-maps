@@ -81,8 +81,10 @@ Omit the final two arguments for routing and tiles without search. For fully
 offline builds with container images preloaded, set `MAPS_OFFLINE=1` and
 `MAPS_TIMEZONE_ARCHIVE=/path/to/timezones.zip`.
 
-On the serving host, verify artifact integrity (`sha256sum -c SHA256SUMS`),
-provision a 0600 bearer token owned by `MAPS_UID`, and start the stack:
+On the serving host, verify artifact integrity (`sha256sum -c SHA256SUMS`)
+before starting any engines. For searchable releases, see
+[Photon data custody](docs/deployment-and-operations.md#photon-data-custody).
+Then provision a 0600 bearer token owned by `MAPS_UID`, and start the stack:
 
 ```sh
 umask 077
@@ -179,6 +181,7 @@ PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
 python3 -m unittest discover -s scripts -p 'test_verify_kenya_quality.py' -v
 bash -n scripts/build-release.sh && sh -n deploy/build-timezones.sh
 bash scripts/verify-compose.sh
+bash scripts/test-release-checksums.sh
 ```
 
 ## Kenya release verification

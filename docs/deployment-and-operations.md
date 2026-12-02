@@ -42,26 +42,44 @@ openssl rand -hex 32 > /srv/kenya-maps/secrets/api-token
    `MAPS_RELEASE_DIR` and `MAPS_TOKEN_FILE`, and launch Compose:
 
 ```sh
-docker compose --env-file deploy/.env -f deploy/compose.yaml --profile search up --build -d --wait
+docker compose --env-file deploy/.env -f deploy/compose.yaml \
+  -f deploy/compose.search.yaml --profile search up --build -d --wait
 ```
+
+The search override connects the gateway to the bundled Photon; `--profile search`
+alone only starts Photon. Use only `-f deploy/compose.yaml` for routing and
+tiles without search, or set `MAPS_PHOTON_URL` for a separately operated
+Photon. Keep `MAPS_STOP_GRACE_PERIOD` longer than
+`MAPS_SHUTDOWN_TIMEOUT` so the container is allowed to drain requests.
 
 4. Configure reverse proxy TLS termination on the host:
    - Terminate HTTPS and forward the authenticated API to `127.0.0.1:8086`.
-     Disable request/response body logging at the proxy.
+     Disable request/response body and raw URL logging at the proxy. If it
+     forwards an `X-Request-Id`, use an opaque value, never patient data,
+     coordinates, or credentials.
    - Proxy `MAPS_PUBLIC_BASE_URL` (e.g., `/basemaps/kenya-2026-12-01/`) to
      `127.0.0.1:8087/` (or upload `public/` to range-capable object storage/CDN).
      Ensure `Range` headers and `HTTP 206` responses pass through unmodified.
 
-## Zero-downtime bearer token rotation
+## Bearer token rotation
 
-1. Generate the new token in `/srv/kenya-maps/secrets/api-token.next` (`0600`).
-2. Move current `api-token` to `api-token.prev` and `api-token.next` to
-   `api-token`. Mount `api-token.prev` and set `KENYA_MAPS_PREVIOUS_TOKEN_FILE`
-   in the `maps` container, then restart `maps`. Both tokens are accepted in
-   constant time.
-3. Roll consumer applications to the new token.
-4. Remove `KENYA_MAPS_PREVIOUS_TOKEN_FILE`, restart `maps`, and shred the old
-   token file.
+Tokens are loaded on startup. Overlapping credentials prevent authorization
+failures during consumer migration; a single gateway can still have a short
+interruption when recreated. For uninterrupted rotation, drain and replace
+gateway replicas one at a time behind a readiness-aware proxy, and wait for
+each new replica to report HTTP 204 before routing to it.
+
+1. Generate a new `0600` token file, e.g. `api-token.next`. Keep the existing
+   file untouched during the rollout.
+2. Set `MAPS_TOKEN_FILE` to the new file and `MAPS_PREVIOUS_TOKEN_FILE` to
+   the old file in the deployment environment file. Add
+   `-f deploy/compose.rotation.yaml` to the regular Compose flags and run
+   `up -d --no-deps --force-recreate --wait maps` to recreate the gateway.
+   The override mounts the old token read-only; both credentials work.
+3. Move consumers to the new token and verify each consumer's traffic.
+4. Recreate the gateway without the rotation override, leaving
+   `MAPS_TOKEN_FILE` set to the new file. Verify the previous token gets HTTP
+   401, then remove it from the deployment environment and secret store.
 
 ## Release promotion and rollback
 

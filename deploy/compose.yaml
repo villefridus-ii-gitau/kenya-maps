@@ -46,6 +46,7 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+    stop_grace_period: "${MAPS_STOP_GRACE_PERIOD:-15s}"
     pids_limit: 64
     mem_limit: 128m
     memswap_limit: 128m

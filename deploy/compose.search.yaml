@@ -1,0 +1,8 @@
+# Enable together with `--profile search` to wire the bundled Photon into the API.
+services:
+  maps:
+    environment:
+      KENYA_MAPS_PHOTON_URL: http://photon:2322
+    depends_on:
+      - valhalla
+      - photon

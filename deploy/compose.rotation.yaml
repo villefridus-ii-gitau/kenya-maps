@@ -1,0 +1,12 @@
+# Temporary, file-backed compatibility period for bearer token rotation.
+services:
+  maps:
+    environment:
+      KENYA_MAPS_PREVIOUS_TOKEN_FILE: /run/maps-api-previous-token
+    volumes:
+      - type: bind
+        source: "${MAPS_PREVIOUS_TOKEN_FILE:?set MAPS_PREVIOUS_TOKEN_FILE to the absolute path of the previous API token file}"
+        target: /run/maps-api-previous-token
+        read_only: true
+        bind:
+          create_host_path: false

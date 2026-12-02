@@ -88,4 +88,4 @@ jobs:
           persist-credentials: false
       - run: bash -n scripts/build-release.sh && sh -n deploy/build-timezones.sh
       - run: python3 -m json.tool deploy/style.json >/dev/null
-      - run: docker compose --env-file deploy/.env.example -f deploy/compose.yaml --profile search config --quiet
+      - run: bash scripts/verify-compose.sh

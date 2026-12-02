@@ -89,8 +89,12 @@ umask 077
 mkdir -p deploy/secrets
 openssl rand -hex 32 > deploy/secrets/api-token
 cp deploy/.env.example deploy/.env
-docker compose --env-file deploy/.env -f deploy/compose.yaml --profile search up --build -d --wait
+docker compose --env-file deploy/.env -f deploy/compose.yaml \
+  -f deploy/compose.search.yaml --profile search up --build -d --wait
 ```
+
+For a routing-and-tiles-only release, omit `-f deploy/compose.search.yaml` and
+`--profile search`. Probe `/readyz` through the production proxy after rollout.
 
 Compose binds the API to loopback `127.0.0.1:8086` and static basemap artifacts
 to loopback `127.0.0.1:8087`, keeps Valhalla and Photon on an internal-only
@@ -137,12 +141,13 @@ test and the remaining data and operational requirements.
   URLs/queries from transport errors. Explicit `AllowPrivateHTTP` permits
   plaintext HTTP only for validated RFC 1918, CGNAT, ULA, or internal service
   hosts and explicitly blocks cloud IMDS link-local (`169.254.0.0/16`, `fe80::/10`).
-- **Zero-downtime token rotation**: Supply `KENYA_MAPS_PREVIOUS_TOKEN_FILE` (or
+- **Overlapping token rotation**: Supply `KENYA_MAPS_PREVIOUS_TOKEN_FILE` (or
   `KENYA_MAPS_PREVIOUS_TOKEN`) alongside the primary token; every configured
-  token is evaluated in constant time without short-circuiting.
+  token is evaluated in constant time without short-circuiting. Keep
+  multiple gateway instances for interruption-free restarts.
 - **Privacy-safe telemetry**: Structured JSON logs record only `request_id`,
-  `method`, `path`, `status`, and `duration_ms` — never coordinates, search
-  queries, or bearer credentials. Panic recovery returns sanitized 500 JSON.
+  `method`, `path`, `status`, and `duration_ms`. The path is the fixed route
+  label, not the raw URL. Use opaque request IDs, not location data or credentials. Panic recovery returns sanitized 500 JSON.
 - **Portability**: Zero external Go, TypeScript, or Python SDK dependencies;
   `CGO_ENABLED=0` cross-compilation verified for Linux, macOS, and Windows.
 
@@ -173,7 +178,7 @@ node --test sdk/typescript/index.test.ts
 PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
 python3 -m unittest discover -s scripts -p 'test_verify_kenya_quality.py' -v
 bash -n scripts/build-release.sh && sh -n deploy/build-timezones.sh
-docker compose --env-file deploy/.env.example -f deploy/compose.yaml --profile search config --quiet
+bash scripts/verify-compose.sh
 ```
 
 ## Kenya release verification

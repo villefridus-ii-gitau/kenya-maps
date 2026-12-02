@@ -13,10 +13,11 @@ a code or data release.
 - [ ] Does `httpx.Endpoint` reject public plaintext HTTP and link-local IMDS (`169.254.0.0/16`, `fe80::/10`) even when `AllowPrivateHTTP` is true?
 - [ ] Do Go, TypeScript, and Python SDKs disable redirects and cap response reads at 2 MiB?
 - [ ] Are unknown JSON fields, trailing JSON tokens, oversized bodies (>32 KiB), NaN/Inf, out-of-range WGS84 coords, and control characters rejected with 400/413?
-- [ ] Does `/readyz` coalesce and short-cache upstream probes to prevent unauthenticated DoS amplification?
+- [ ] Does `/readyz` coalesce and short-cache upstream probes, fail closed on a provider error, and recover while `/healthz` keeps reporting process liveness?
+- [ ] Does the search deployment require both Photon and Valhalla to be ready, while the routing-only deployment needs Valhalla alone?
 
 ## Privacy and error hygiene
-- [ ] Do structured logs record only `request_id`, `method`, `path`, `status`, and `duration_ms` (never coordinates, queries, or tokens)?
+- [ ] Do structured logs record only `request_id`, `method`, `path`, `status`, and `duration_ms` (fixed routes only, not raw URLs or bodies)?
 - [ ] Are upstream Valhalla/Photon error strings redacted before responding to callers?
 - [ ] Does panic recovery return sanitized HTTP 500 JSON without leaking stack or request values?
 

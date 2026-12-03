@@ -25,7 +25,7 @@ APIs or incurring unpredictable per-request map fees.
    inside consumer applications.
 
 ## Consequences
-- Consumer apps can adopt `github.com/mwangigitau/kenya-maps` with zero
+- Consumer apps can adopt `github.com/villefridus-ii-gitau/kenya-maps` with zero
   transitive Go dependencies and `CGO_ENABLED=0` portability.
 - Geographic data updates require running `scripts/build-release.sh` ahead of
   deployment and promoting a verified immutable release directory.

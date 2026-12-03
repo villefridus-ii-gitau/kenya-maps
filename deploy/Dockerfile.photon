@@ -2,7 +2,7 @@
 FROM eclipse-temurin:21-jre-noble@sha256:5112224de7021c323cbd1ba750c49c4366525aaa91d0b24ce8fe8708f78e4600
 LABEL org.opencontainers.image.title="Kenya Maps Photon" \
       org.opencontainers.image.description="Pinned Photon 1.3.0 geocoding runtime for Kenya Maps" \
-      org.opencontainers.image.source="https://github.com/mwangigitau/kenya-maps"
+      org.opencontainers.image.source="https://github.com/villefridus-ii-gitau/kenya-maps"
 ADD --checksum=sha256:a89707c0045e4807b2a1180e132e68e108d998709f48b6c94b98a6e281f571a5 \
     https://github.com/komoot/photon/releases/download/1.3.0/photon-1.3.0.jar /opt/photon/photon.jar
 RUN chmod 0444 /opt/photon/photon.jar

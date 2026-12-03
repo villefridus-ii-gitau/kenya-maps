@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"math"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 type valhallaSnapLocation struct {

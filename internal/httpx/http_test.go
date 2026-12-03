@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mwangigitau/kenya-maps/internal/httpx"
+	"github.com/villefridus-ii-gitau/kenya-maps/internal/httpx"
 )
 
 func TestEndpointValidation(t *testing.T) {

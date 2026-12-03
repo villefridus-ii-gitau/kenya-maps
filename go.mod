@@ -1,4 +1,4 @@
-module github.com/mwangigitau/kenya-maps
+module github.com/villefridus-ii-gitau/kenya-maps
 
 go 1.25.0
 

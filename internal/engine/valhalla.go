@@ -6,8 +6,8 @@ import (
 	"math"
 	"net/http"
 
-	maps "github.com/mwangigitau/kenya-maps"
-	"github.com/mwangigitau/kenya-maps/internal/httpx"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
+	"github.com/villefridus-ii-gitau/kenya-maps/internal/httpx"
 )
 
 type valhallaRequest struct {

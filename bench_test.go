@@ -3,7 +3,7 @@ package maps_test
 import (
 	"testing"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 func BenchmarkHaversineMeters(b *testing.B) {

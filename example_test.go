@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 func ExampleHaversineMeters() {

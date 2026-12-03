@@ -19,7 +19,7 @@ checksummed immutable releases.
 
 ## Quick start (Go SDK)
 
-The module path is `github.com/mwangigitau/kenya-maps` (Go 1.25+, zero external
+The module path is `github.com/villefridus-ii-gitau/kenya-maps` (Go 1.25+, zero external
 dependencies, `CGO_ENABLED=0` portable across Linux, macOS, and Windows).
 
 ```go
@@ -28,7 +28,7 @@ import (
 	"errors"
 	"time"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 token, err := maps.LoadToken(os.Getenv("MAPS_TOKEN"), os.Getenv("MAPS_TOKEN_FILE"))
@@ -59,7 +59,7 @@ Use `errors.Is` with `ErrInvalidInput`, `ErrUnauthorized`, `ErrNoResult`,
 `ErrBusy`, `ErrNotConfigured`, and `ErrUnavailable` to choose application
 fallbacks. The root package also exports `KenyaBounds`, `LoadToken`,
 `HaversineMeters`, and `DecodePolyline6` (and mirrors the facade at
-`github.com/mwangigitau/kenya-maps/sdk/go`).
+`github.com/villefridus-ii-gitau/kenya-maps/sdk/go`).
 
 ## Deploy a release
 

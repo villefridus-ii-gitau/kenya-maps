@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 const testToken = "test-only-token-0123456789abcdefghijklmnopqrstuvwxyz"

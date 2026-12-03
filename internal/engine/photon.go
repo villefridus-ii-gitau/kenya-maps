@@ -10,8 +10,8 @@ import (
 	"strings"
 	"unicode"
 
-	maps "github.com/mwangigitau/kenya-maps"
-	"github.com/mwangigitau/kenya-maps/internal/httpx"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
+	"github.com/villefridus-ii-gitau/kenya-maps/internal/httpx"
 )
 
 func (e *Engine) Search(ctx context.Context, input maps.SearchRequest) ([]maps.Place, error) {

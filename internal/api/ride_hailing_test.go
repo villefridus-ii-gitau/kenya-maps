@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 func TestRideHailingGateway(t *testing.T) {

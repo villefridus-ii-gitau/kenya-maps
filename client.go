@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mwangigitau/kenya-maps/internal/httpx"
+	"github.com/villefridus-ii-gitau/kenya-maps/internal/httpx"
 )
 
 type Config struct {

@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 FROM scratch
 LABEL org.opencontainers.image.title="Kenya Maps API" \
       org.opencontainers.image.description="Authenticated HTTP gateway for self-hosted Valhalla routing and Photon geocoding" \
-      org.opencontainers.image.source="https://github.com/mwangigitau/kenya-maps"
+      org.opencontainers.image.source="https://github.com/villefridus-ii-gitau/kenya-maps"
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/kenya-maps /kenya-maps
 USER 65532:65532

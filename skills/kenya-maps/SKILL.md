@@ -5,7 +5,7 @@ Use when modifying the Kenya Maps HTTP gateway, Valhalla/Photon adapters, Go/TS/
 
 ## Workflow
 1. Read `docs/architecture.md` and `docs/api-and-cli.md`.
-2. Keep the root Go module (`github.com/mwangigitau/kenya-maps`) and the TypeScript and Python SDKs strictly zero-dependency and `CGO_ENABLED=0` portable.
+2. Keep the root Go module (`github.com/villefridus-ii-gitau/kenya-maps`) and the TypeScript and Python SDKs strictly zero-dependency and `CGO_ENABLED=0` portable.
 3. Enforce fail-closed transport rules everywhere: HTTPS by default, redirects disabled, cookie storage disabled, 2 MiB response caps, and link-local IMDS (`169.254.0.0/16`, `fe80::/10`) blocked even when private HTTP is opted in.
 4. Keep coordinates, search queries, and bearer tokens out of logs, metrics, and error messages.
 5. Keep all container images, JARs, and data archives digest-pinned; maintain read-only, non-root, `cap_drop: [ALL]` runtime specs.

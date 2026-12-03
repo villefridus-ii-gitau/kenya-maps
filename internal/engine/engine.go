@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mwangigitau/kenya-maps/internal/httpx"
+	"github.com/villefridus-ii-gitau/kenya-maps/internal/httpx"
 )
 
 type Config struct {
@@ -54,9 +54,9 @@ func (e *Engine) Ready(ctx context.Context) bool {
 	}
 
 	var (
-		wg          sync.WaitGroup
-		valhallaOK  bool
-		photonOK    bool
+		wg         sync.WaitGroup
+		valhallaOK bool
+		photonOK   bool
 	)
 	wg.Add(2)
 	go func() {

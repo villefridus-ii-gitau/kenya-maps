@@ -6,18 +6,17 @@ reads at 2 MiB, and validate coordinates/bounds before making network calls.
 
 ## Go SDK
 
-Install the pinned module (private repository requires GitHub credentials and
-`GOPRIVATE=github.com/mwangigitau/kenya-*`):
+Install the Go module from GitHub. Pin a reviewed tag or commit for deployments.
 
 ```sh
-GOPRIVATE='github.com/mwangigitau/kenya-*' go get github.com/mwangigitau/kenya-maps@latest
+go get github.com/villefridus-ii-gitau/kenya-maps@latest
 ```
 
 Import either the root package or the `sdk/go` alias facade:
 
 ```go
-import maps "github.com/mwangigitau/kenya-maps"
-// or: import maps "github.com/mwangigitau/kenya-maps/sdk/go"
+import maps "github.com/villefridus-ii-gitau/kenya-maps"
+// or: import maps "github.com/villefridus-ii-gitau/kenya-maps/sdk/go"
 ```
 
 ```go

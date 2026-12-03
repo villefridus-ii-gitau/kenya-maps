@@ -1,8 +1,8 @@
-// Package sdk provides a thin facade mirroring the root github.com/mwangigitau/kenya-maps
+// Package sdk provides a thin facade mirroring the root github.com/villefridus-ii-gitau/kenya-maps
 // package for consumers using the standard sdk/go import convention across Kenya services.
 package sdk
 
-import maps "github.com/mwangigitau/kenya-maps"
+import maps "github.com/villefridus-ii-gitau/kenya-maps"
 
 type (
 	Config               = maps.Config

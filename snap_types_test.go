@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 func TestSnapRequestValidate(t *testing.T) {

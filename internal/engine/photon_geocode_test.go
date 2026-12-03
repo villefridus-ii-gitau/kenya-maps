@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	maps "github.com/mwangigitau/kenya-maps"
-	"github.com/mwangigitau/kenya-maps/internal/api"
-	"github.com/mwangigitau/kenya-maps/internal/engine"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
+	"github.com/villefridus-ii-gitau/kenya-maps/internal/api"
+	"github.com/villefridus-ii-gitau/kenya-maps/internal/engine"
 )
 
 const geocodeFixtureToken = "0123456789abcdefghijklmnopqrstuvwxyz"

@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	maps "github.com/mwangigitau/kenya-maps"
+	maps "github.com/villefridus-ii-gitau/kenya-maps"
 )
 
 type Backend interface {

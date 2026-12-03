@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	sdk "github.com/mwangigitau/kenya-maps/sdk/go"
+	sdk "github.com/villefridus-ii-gitau/kenya-maps/sdk/go"
 )
 
 func TestSDKFacadeRoundTrip(t *testing.T) {

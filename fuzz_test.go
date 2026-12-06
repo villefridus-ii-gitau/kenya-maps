@@ -52,6 +52,38 @@ func FuzzSearchRequestValidate(f *testing.F) {
 	})
 }
 
+func FuzzProfileNormalize(f *testing.F) {
+	f.Add("auto")
+	f.Add(" Car ")
+	f.Add("motor-scooter")
+	f.Add("airplane")
+	f.Fuzz(func(t *testing.T, s string) {
+		profile, err := maps.Profile(s).Normalize()
+		if err != nil {
+			return
+		}
+		if err := profile.Validate(); err != nil {
+			t.Fatalf("Normalize(%q) = %q which does not validate: %v", s, profile, err)
+		}
+	})
+}
+
+func FuzzNormalizeLangCode(f *testing.F) {
+	f.Add("en")
+	f.Add("EN-us")
+	f.Add("eng")
+	f.Fuzz(func(t *testing.T, s string) {
+		lang, err := maps.NormalizeLangCode(s)
+		if err != nil {
+			return
+		}
+		req := maps.SearchRequest{Query: "Nairobi", Lang: lang}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("NormalizeLangCode(%q) = %q which does not validate: %v", s, lang, err)
+		}
+	})
+}
+
 func FuzzValidateToken(f *testing.F) {
 	f.Add("test-only-token-0123456789abcdefghijklmnopqrstuvwxyz")
 	f.Add("short")

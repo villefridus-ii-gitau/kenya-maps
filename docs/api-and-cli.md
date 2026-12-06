@@ -148,6 +148,8 @@ A snap is not evidence that the road is an entrance or a legal stopping place.
 | 400 | `invalid_input` / `invalid_json` | `ErrInvalidInput` |
 | 401 | `unauthorized` | `ErrUnauthorized` |
 | 404 | `no_result` | `ErrNoResult` |
+| 404 | `not_found` (unknown path) | `ErrUnavailable` |
+| 405 | `method_not_allowed` (with `Allow` header) | `ErrUnavailable` |
 | 413 | `request_too_large` | `ErrInvalidInput` |
 | 415 | `json_required` | `ErrInvalidInput` |
 | 429 | `busy` (`Retry-After: 1`) | `ErrBusy` |
@@ -162,7 +164,15 @@ kenya-maps            # Start the HTTP API server
 kenya-maps check      # Probe /readyz on KENYA_MAPS_LISTEN (exit 0 on 204)
 kenya-maps health     # Probe /healthz on KENYA_MAPS_LISTEN (exit 0 on 204)
 kenya-maps version    # Print build version
+kenya-maps --help     # Show usage (also help / -h)
 ```
+
+Misspelled subcommands print a `did you mean` suggestion. On startup the
+server warns (names only, never values) about unrecognized `KENYA_MAPS_*`
+variables with a closest-match hint, so a typo such as
+`KENYA_MAPS_CONCURANCY` cannot silently do nothing. Trailing slashes on API
+paths (`/v1/route/`) are tolerated; duplicate JSON object keys are rejected
+as `invalid_json`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -173,8 +183,8 @@ kenya-maps version    # Print build version
 | `KENYA_MAPS_PREVIOUS_TOKEN` | — | Optional literal previous token (mutually exclusive with `*_FILE`) |
 | `KENYA_MAPS_VALHALLA_URL` | (required) | Valhalla base URL |
 | `KENYA_MAPS_PHOTON_URL` | — | Optional Photon base URL (unset returns 501 for search, geocode, reverse, and reverse-search) |
-| `KENYA_MAPS_PRIVATE_HTTP` | `false` | Allow plaintext HTTP to validated private/internal engine hosts |
+| `KENYA_MAPS_PRIVATE_HTTP` | `false` | Allow plaintext HTTP to validated private/internal engine hosts (`true/false`, `yes/no`, `on/off`, `1/0`) |
 | `KENYA_MAPS_CONCURRENCY` | `8` | Max in-flight `/v1` calls (1–64) |
-| `KENYA_MAPS_ENGINE_TIMEOUT` | `1500ms` | Per-upstream call timeout (`(0, 15s]`) |
+| `KENYA_MAPS_ENGINE_TIMEOUT` | `1500ms` | Per-upstream call timeout (`(0, 15s]`; a unit such as `ms`/`s` is required) |
 | `KENYA_MAPS_SHUTDOWN_TIMEOUT` | `10s` | Graceful HTTP drain timeout (`(0, 60s]`) |
 | `KENYA_MAPS_LOG_FORMAT` | `json` | Structured log format: `json` or `text` |

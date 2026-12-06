@@ -4,6 +4,25 @@ All three SDKs have **zero external dependencies**, enforce HTTPS by default,
 reject HTTP redirects, block cloud IMDS link-local addresses, cap response
 reads at 2 MiB, and validate coordinates/bounds before making network calls.
 
+All three SDKs also forgive common spelling mistakes instead of failing:
+profile strings are trimmed, lowercased, separator-unified, and synonyms are
+mapped (`car`/`driving` → `auto`, `motorbike` → `motorcycle`, `scooter` →
+`motor_scooter`, `lorry` → `truck`, `bike`/`cycling` → `bicycle`,
+`walk`/`walking`/`foot` → `pedestrian`); languages accept case and locales
+(`EN`, `en-US`, `en_US` → `en`); layer names are trimmed/lowercased; country
+codes are trimmed/uppercased. Helpers: Go `Profile.Normalize()` /
+`NormalizeLangCode`, TypeScript `normalizeProfile` / `normalizeLangCode` /
+`normalizeLayers`, Python `normalize_profile` / `normalize_lang_code` /
+`normalize_layers`. The HTTP wire format itself stays canonical.
+
+Wrongly-typed arguments (a `null` request, a numeric token, a string where a
+boolean belongs, …) raise each SDK's typed invalid-input error — never a
+bare `TypeError`/`AttributeError` — and structurally impossible success
+payloads fail as unavailable rather than returning zero values. In Go, a nil
+`context.Context` is treated as `context.Background()`; in TypeScript, a
+caller-aborted signal surfaces as error code `aborted`; in Python, points
+and bounding boxes may be passed as mappings (`{"lat": …, "lon": …}`).
+
 ## Go SDK
 
 Install the Go module from GitHub. Pin a reviewed tag or commit for deployments.
@@ -20,6 +39,7 @@ import maps "github.com/villefridus-ii-gitau/kenya-maps"
 ```
 
 ```go
+// (imports: "os", "time", and the maps package above)
 token, err := maps.LoadToken(os.Getenv("MAPS_TOKEN"), os.Getenv("MAPS_TOKEN_FILE"))
 if err != nil {
 	return err

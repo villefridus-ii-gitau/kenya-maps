@@ -26,6 +26,7 @@ dependencies, `CGO_ENABLED=0` portable across Linux, macOS, and Windows).
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 
 	maps "github.com/villefridus-ii-gitau/kenya-maps"
@@ -60,6 +61,17 @@ Use `errors.Is` with `ErrInvalidInput`, `ErrUnauthorized`, `ErrNoResult`,
 fallbacks. The root package also exports `KenyaBounds`, `LoadToken`,
 `HaversineMeters`, and `DecodePolyline6` (and mirrors the facade at
 `github.com/villefridus-ii-gitau/kenya-maps/sdk/go`).
+
+Client methods forgive common spelling mistakes before sending: profiles
+accept case/whitespace variants and synonyms (`"car"`/`"driving"` → `auto`,
+`"motorbike"` → `motorcycle`, `"scooter"` → `motor_scooter`, `"lorry"` →
+`truck`, `"bike"`/`"cycling"` → `bicycle`, `"walk"`/`"walking"` →
+`pedestrian`; see `Profile.Normalize`), languages accept locales (`"EN"`,
+`"en-US"`, `"en_US"` → `"en"`; see `NormalizeLangCode`), layer names are
+trimmed/lowercased, and country codes are uppercased. Everything else fails
+with a typed error — never a panic: a nil `context.Context` is treated as
+`context.Background()`, token files may carry a BOM or editor whitespace, and
+structurally impossible success payloads surface as `ErrUnavailable`.
 
 ## Deploy a release
 
@@ -143,6 +155,11 @@ test and the remaining data and operational requirements.
 - **Privacy-safe telemetry**: Structured JSON logs record only `request_id`,
   `method`, `path`, `status`, and `duration_ms` — never coordinates, search
   queries, or bearer credentials. Panic recovery returns sanitized 500 JSON.
+- **Strict request hygiene**: Duplicate JSON object keys, unknown fields,
+  wrong media types, and oversized bodies are rejected; unknown paths and
+  wrong methods return the JSON problem shape (`404 not_found`,
+  `405 method_not_allowed`) instead of plain text. SDKs validate argument
+  types at runtime so JS/Python callers get typed errors, not `TypeError`s.
 - **Portability**: Zero external Go, TypeScript, or Python SDK dependencies;
   `CGO_ENABLED=0` cross-compilation verified for Linux, macOS, and Windows.
 

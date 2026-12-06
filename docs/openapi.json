@@ -708,7 +708,9 @@
               "busy",
               "not_configured",
               "internal_error",
-              "unavailable"
+              "unavailable",
+              "not_found",
+              "method_not_allowed"
             ]
           }
         },

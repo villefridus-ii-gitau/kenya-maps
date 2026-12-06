@@ -120,6 +120,16 @@ func TestRequestBoundsAndSanitizedErrors(t *testing.T) {
 		t.Fatalf("transport error leaked query or was nil: %v", err)
 	}
 
+	// A custom transport returning a nil Body must not panic.
+	nilBodyClient := httpx.Client(2*time.Second, &http.Client{Transport: roundTripFunc(
+		func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}, nil
+		})})
+	status, raw, err = httpx.Request(t.Context(), nilBodyClient, base, http.MethodGet, "ok", "", nil, nil)
+	if err != nil || status != http.StatusOK || len(raw) != 0 {
+		t.Fatalf("nil-body transport: status=%d raw=%q err=%v", status, raw, err)
+	}
+
 	// Canceled context propagates context.Canceled cleanly.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -127,3 +137,7 @@ func TestRequestBoundsAndSanitizedErrors(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

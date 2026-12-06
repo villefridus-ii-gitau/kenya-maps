@@ -201,6 +201,11 @@ func Request(ctx context.Context, client *http.Client, base *url.URL, method, pa
 		// net/http can include the URL and search text in an error.
 		return 0, nil, errors.New("maps transport failed")
 	}
+	// A custom RoundTripper may return a nil Body; treat it as empty rather
+	// than panicking on Close below.
+	if resp.Body == nil {
+		resp.Body = io.NopCloser(bytes.NewReader(nil))
+	}
 	defer resp.Body.Close()
 	if resp.ContentLength > MaxResponseBytes {
 		return resp.StatusCode, nil, errors.New("maps response exceeds limits")

@@ -43,6 +43,11 @@ const (
 	MinQueryRunes      = maps.MinQueryRunes
 	MinTokenLength     = maps.MinTokenLength
 	MaxTokenLength     = maps.MaxTokenLength
+
+	DefaultReverseRadiusMeters = maps.DefaultReverseRadiusMeters
+	MaxReverseRadiusMeters     = maps.MaxReverseRadiusMeters
+	DefaultSnapDistanceMeters  = maps.DefaultSnapDistanceMeters
+	MaxSnapDistanceMeters      = maps.MaxSnapDistanceMeters
 )
 
 var (
@@ -60,7 +65,8 @@ func ValidateToken(token string) error         { return maps.ValidateToken(token
 func LoadToken(token, tokenFile string) (string, error) {
 	return maps.LoadToken(token, tokenFile)
 }
-func HaversineMeters(a, b Point) (float64, error) { return maps.HaversineMeters(a, b) }
+func NormalizeLangCode(lang string) (string, error) { return maps.NormalizeLangCode(lang) }
+func HaversineMeters(a, b Point) (float64, error)   { return maps.HaversineMeters(a, b) }
 func DecodePolyline6(encoded string) ([]Point, error) {
 	return maps.DecodePolyline6(encoded)
 }

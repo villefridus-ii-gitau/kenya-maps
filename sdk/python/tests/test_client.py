@@ -17,6 +17,9 @@ from kenya_maps import (
     decode_polyline6,
     haversine_meters,
     load_token,
+    normalize_lang_code,
+    normalize_layers,
+    normalize_profile,
     validate_endpoint,
 )
 
@@ -265,6 +268,40 @@ class KenyaMapsPythonSDKTest(unittest.TestCase):
         with patch.object(client, "_call", return_value=[]) as wire:
             self.assertEqual(client.geocode(locality="Nairobi", layers=None), [])  # type: ignore[arg-type]
             self.assertNotIn("layers", wire.call_args.args[1])
+
+    def test_forgiving_spellings_are_normalized(self) -> None:
+        self.assertEqual(normalize_profile(" Car "), "auto")
+        self.assertEqual(normalize_profile("MOTORBIKE"), "motorcycle")
+        self.assertEqual(normalize_profile("motor-scooter"), "motor_scooter")
+        self.assertEqual(normalize_profile("walking"), "pedestrian")
+        self.assertIsNone(normalize_profile(""))
+        with self.assertRaises(InvalidInputError):
+            normalize_profile("airplane")
+        self.assertEqual(normalize_lang_code("EN"), "en")
+        self.assertEqual(normalize_lang_code("en-US"), "en")
+        self.assertEqual(normalize_lang_code("en_US"), "en")
+        with self.assertRaises(InvalidInputError):
+            normalize_lang_code("eng")
+        self.assertEqual(normalize_layers([" City "]), ["city"])
+        with self.assertRaises(InvalidInputError):
+            normalize_layers(["City", "city"])
+
+        client = KenyaMapsClient(self.base_url, TOKEN)
+        point = Point(-1.28, 36.81)
+        with patch.object(client, "_call", return_value=[]) as wire:
+            client.search("Nairobi", lang="EN-us")
+            self.assertEqual(wire.call_args.args[1], {"query": "Nairobi", "lang": "en"})
+            client.geocode(locality="Nairobi", country_code=" ke ", lang="SW", layers=[" City "])
+            self.assertEqual(wire.call_args.args[1], {
+                "country_code": "KE", "locality": "Nairobi", "lang": "sw", "layers": ["city"],
+            })
+        valid_route = {"distance_meters": 1, "duration_seconds": 2,
+                       "legs": [{"distance_meters": 1, "duration_seconds": 2, "shape": "x"}]}
+        with patch.object(client, "_call", return_value=valid_route) as wire:
+            client.route([point, point], profile="motorbike")
+            self.assertEqual(wire.call_args.args[1]["profile"], "motorcycle")
+        with self.assertRaises(InvalidInputError):
+            client.route([point, point], profile="hovercraft")
 
     def test_malformed_responses_raise_unavailable(self) -> None:
         bad_routes = [

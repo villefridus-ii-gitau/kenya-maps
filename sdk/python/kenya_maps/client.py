@@ -245,12 +245,73 @@ def _coerce_points(value: Any, field: str, minimum: int, maximum: int) -> List[P
     return [_coerce_point(item, f"{field} entry") for item in items]
 
 
-def _coerce_profile(profile: Optional[str]) -> Optional[str]:
+_PROFILE_ALIASES = {
+    "car": "auto", "automobile": "auto", "driving": "auto", "drive": "auto", "vehicle": "auto",
+    "motorbike": "motorcycle", "motor_bike": "motorcycle", "motor_cycle": "motorcycle",
+    "scooter": "motor_scooter", "moped": "motor_scooter", "motorscooter": "motor_scooter",
+    "lorry": "truck", "hgv": "truck",
+    "bike": "bicycle", "cycle": "bicycle", "cycling": "bicycle",
+    "walk": "pedestrian", "walking": "pedestrian", "foot": "pedestrian", "on_foot": "pedestrian",
+}
+
+
+def normalize_profile(profile: Optional[str]) -> Optional[str]:
+    """Map forgiving profile spellings to the canonical wire value.
+
+    Whitespace and case are ignored, separators are unified, and common
+    synonyms are accepted ("car" -> "auto", "motorbike" -> "motorcycle",
+    "walk" -> "pedestrian"). Client methods apply this automatically.
+    """
     if profile is None:
         return None
-    if not isinstance(profile, str) or profile not in PROFILES:
+    if not isinstance(profile, str):
         raise InvalidInputError(f"unsupported routing profile (valid profiles: {', '.join(sorted(PROFILES))})")
-    return profile
+    canonical = re.sub(r"_+", "_", profile.strip().lower().replace("-", "_"))
+    if canonical == "":
+        return None
+    if canonical in PROFILES:
+        return canonical
+    alias = _PROFILE_ALIASES.get(canonical)
+    if alias is not None:
+        return alias
+    raise InvalidInputError(f"unsupported routing profile (valid profiles: {', '.join(sorted(PROFILES))})")
+
+
+def _coerce_profile(profile: Optional[str]) -> Optional[str]:
+    return normalize_profile(profile)
+
+
+def normalize_lang_code(lang: Optional[str]) -> Optional[str]:
+    """Map "EN", "en-US", and "en_US" to the 2-letter lowercase ISO code "en"."""
+    if lang is None:
+        return None
+    if not isinstance(lang, str):
+        raise InvalidInputError("lang must be a 2-letter lowercase ISO code")
+    primary = re.split(r"[-_]", lang.strip().lower(), maxsplit=1)[0]
+    if primary == "":
+        return None
+    if not _LANG_RE.fullmatch(primary):
+        raise InvalidInputError("lang must be a 2-letter lowercase ISO code (or a locale such as en-US)")
+    return primary
+
+
+def normalize_layers(layers: Optional[Sequence[str]]) -> List[str]:
+    """Trim/lowercase layer names and validate them; None means no layers."""
+    if layers is None:
+        return []
+    if isinstance(layers, (str, bytes)) or not isinstance(layers, Sequence):
+        raise InvalidInputError("layers must be a sequence of layer names")
+    known = frozenset(("house", "street", "locality", "district", "city", "county", "state", "country", "other"))
+    normalized = []
+    for layer in layers:
+        if not isinstance(layer, str):
+            raise InvalidInputError("invalid place layers")
+        normalized.append(layer.strip().lower())
+    if len(normalized) > len(known) or len(set(normalized)) != len(normalized) or any(
+        layer not in known for layer in normalized
+    ):
+        raise InvalidInputError("invalid place layers")
+    return normalized
 
 
 def _coerce_bool_flag(value: Any, field: str) -> bool:
@@ -585,8 +646,7 @@ class KenyaMapsClient:
             raise InvalidInputError("invalid search text")
         if limit is not None and (type(limit) is not int or not (0 <= limit <= MAX_PLACES)):
             raise InvalidInputError(f"limit must be 0 to {MAX_PLACES}")
-        if lang is not None and (not isinstance(lang, str) or not _LANG_RE.match(lang)):
-            raise InvalidInputError("lang must be a 2-letter lowercase ISO code")
+        lang = normalize_lang_code(lang)
         payload: dict[str, Any] = {"query": query}
         if near is not None:
             payload["near"] = _coerce_point(near, "near").to_dict()
@@ -612,13 +672,19 @@ class KenyaMapsClient:
         bbox: Optional[BoundingBox] = None, lang: Optional[str] = None,
         limit: Optional[int] = None, layers: Sequence[str] = (),
     ) -> list[Place]:
+        if country_code and not isinstance(country_code, str):
+            raise InvalidInputError("country_code must be a 2-letter country code")
+        if isinstance(country_code, str):
+            country_code = country_code.strip().upper()
         fields = {
             "country_code": country_code, "region": region, "county": county,
             "locality": locality, "postcode": postcode, "district": district,
             "house_number": house_number, "street": street,
         }
+        lang = normalize_lang_code(lang)
+        layers = normalize_layers(layers)
         _validate_geocode_options(lang, limit, layers)
-        if country_code and re.fullmatch(r"[A-Za-z]{2}", country_code) is None:
+        if country_code and re.fullmatch(r"[A-Z]{2}", country_code) is None:
             raise InvalidInputError("country_code must be a 2-letter country code")
         components = [value for key, value in fields.items() if key != "country_code"]
         try:
@@ -647,6 +713,8 @@ class KenyaMapsClient:
         layers: Sequence[str] = (),
     ) -> list[Place]:
         payload: dict[str, Any] = {"location": _coerce_point(location, "location").to_dict()}
+        lang = normalize_lang_code(lang)
+        layers = normalize_layers(layers)
         _validate_geocode_options(lang, limit, layers)
         _validate_integer_limit(radius_meters, 50_000, "radius_meters")
         if radius_meters is not None:

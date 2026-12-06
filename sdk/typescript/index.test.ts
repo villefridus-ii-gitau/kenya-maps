@@ -7,6 +7,9 @@ import {
   KenyaMapsError,
   decodePolyline6,
   haversineMeters,
+  normalizeLangCode,
+  normalizeLayers,
+  normalizeProfile,
   validateEndpoint,
   validateMapStyleURL,
   validateToken,
@@ -256,6 +259,35 @@ test('wrongly-typed and null inputs raise KenyaMapsError, never TypeError', asyn
     () => client.health(controller.signal),
     (err: unknown) => err instanceof KenyaMapsError && err.code === 'aborted',
   );
+});
+
+test('forgiving profile, language, layer, and country spellings are normalized', async () => {
+  assert.equal(normalizeProfile(' Car '), 'auto');
+  assert.equal(normalizeProfile('MOTORBIKE'), 'motorcycle');
+  assert.equal(normalizeProfile('motor-scooter'), 'motor_scooter');
+  assert.equal(normalizeProfile('walking'), 'pedestrian');
+  assert.equal(normalizeProfile(''), undefined);
+  assert.throws(() => normalizeProfile('airplane'), KenyaMapsError);
+  assert.equal(normalizeLangCode('EN'), 'en');
+  assert.equal(normalizeLangCode('en-US'), 'en');
+  assert.equal(normalizeLangCode('en_US'), 'en');
+  assert.throws(() => normalizeLangCode('eng'), KenyaMapsError);
+  assert.deepEqual(normalizeLayers([' City ']), ['city']);
+  assert.throws(() => normalizeLayers(['City', 'city']), KenyaMapsError);
+
+  const bodies: unknown[] = [];
+  const client = new KenyaMapsClient({
+    baseUrl: 'https://maps.example.org',
+    token: TOKEN,
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json([]);
+    },
+  });
+  await client.search({ query: 'Nairobi', lang: 'EN-us' as never });
+  assert.deepEqual(bodies[0], { query: 'Nairobi', lang: 'en' });
+  await client.geocode({ locality: 'Nairobi', country_code: ' ke ', lang: 'SW', layers: [' City '] as never });
+  assert.deepEqual(bodies[1], { country_code: 'KE', locality: 'Nairobi', lang: 'sw', layers: ['city'] });
 });
 
 test('malformed success payloads fail closed as unavailable', async () => {

@@ -147,7 +147,16 @@ func (c *Client) probe(ctx context.Context, path string) error {
 	return fmt.Errorf("%w (HTTP %d)", ErrUnavailable, status)
 }
 
+func normalizeProfile(profile Profile) (Profile, error) {
+	return profile.Normalize()
+}
+
 func (c *Client) Route(ctx context.Context, request RouteRequest) (Route, error) {
+	profile, err := normalizeProfile(request.Profile)
+	if err != nil {
+		return Route{}, err
+	}
+	request.Profile = profile
 	if err := request.Validate(); err != nil {
 		return Route{}, err
 	}
@@ -155,6 +164,11 @@ func (c *Client) Route(ctx context.Context, request RouteRequest) (Route, error)
 }
 
 func (c *Client) Matrix(ctx context.Context, request MatrixRequest) (Matrix, error) {
+	profile, err := normalizeProfile(request.Profile)
+	if err != nil {
+		return Matrix{}, err
+	}
+	request.Profile = profile
 	if err := request.Validate(); err != nil {
 		return Matrix{}, err
 	}
@@ -162,6 +176,11 @@ func (c *Client) Matrix(ctx context.Context, request MatrixRequest) (Matrix, err
 }
 
 func (c *Client) Match(ctx context.Context, request MatchRequest) (Route, error) {
+	profile, err := normalizeProfile(request.Profile)
+	if err != nil {
+		return Route{}, err
+	}
+	request.Profile = profile
 	if err := request.Validate(); err != nil {
 		return Route{}, err
 	}
@@ -169,6 +188,11 @@ func (c *Client) Match(ctx context.Context, request MatchRequest) (Route, error)
 }
 
 func (c *Client) Search(ctx context.Context, request SearchRequest) ([]Place, error) {
+	lang, err := NormalizeLangCode(request.Lang)
+	if err != nil {
+		return nil, err
+	}
+	request.Lang = lang
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
@@ -184,6 +208,17 @@ func (c *Client) Reverse(ctx context.Context, location Point) (Place, error) {
 
 // Geocode searches indexed addresses by their structured components.
 func (c *Client) Geocode(ctx context.Context, request GeocodeRequest) ([]Place, error) {
+	lang, err := NormalizeLangCode(request.Lang)
+	if err != nil {
+		return nil, err
+	}
+	request.Lang = lang
+	request.CountryCode = strings.ToUpper(strings.TrimSpace(request.CountryCode))
+	layers, err := normalizeLayers(request.Layers)
+	if err != nil {
+		return nil, err
+	}
+	request.Layers = layers
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
@@ -192,6 +227,16 @@ func (c *Client) Geocode(ctx context.Context, request GeocodeRequest) ([]Place, 
 
 // ReverseSearch returns indexed places within a radius, with straight-line distances.
 func (c *Client) ReverseSearch(ctx context.Context, request ReverseSearchRequest) ([]Place, error) {
+	lang, err := NormalizeLangCode(request.Lang)
+	if err != nil {
+		return nil, err
+	}
+	request.Lang = lang
+	layers, err := normalizeLayers(request.Layers)
+	if err != nil {
+		return nil, err
+	}
+	request.Layers = layers
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
@@ -200,6 +245,11 @@ func (c *Client) ReverseSearch(ctx context.Context, request ReverseSearchRequest
 
 // Snap finds a nearby road candidate for the selected travel profile.
 func (c *Client) Snap(ctx context.Context, request SnapRequest) (SnapResult, error) {
+	profile, err := normalizeProfile(request.Profile)
+	if err != nil {
+		return SnapResult{}, err
+	}
+	request.Profile = profile
 	if err := request.Validate(); err != nil {
 		return SnapResult{}, err
 	}

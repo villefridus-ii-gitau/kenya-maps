@@ -34,6 +34,9 @@ from .client import (
     decode_polyline6,
     haversine_meters,
     load_token,
+    normalize_lang_code,
+    normalize_layers,
+    normalize_profile,
     validate_endpoint,
     validate_token,
 )
@@ -72,6 +75,9 @@ __all__ = [
     "decode_polyline6",
     "haversine_meters",
     "load_token",
+    "normalize_lang_code",
+    "normalize_layers",
+    "normalize_profile",
     "validate_endpoint",
     "validate_token",
 ]

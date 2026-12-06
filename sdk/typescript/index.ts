@@ -431,10 +431,65 @@ export function validateBoundingBox(bbox: BoundingBox): void {
   }
 }
 
-function validateProfile(profile?: Profile): void {
-  if (profile != null && !VALID_PROFILES.has(profile)) {
+const PROFILE_ALIASES = new Map<string, Profile>([
+  ['car', 'auto'], ['automobile', 'auto'], ['driving', 'auto'], ['drive', 'auto'], ['vehicle', 'auto'],
+  ['motorbike', 'motorcycle'], ['motor_bike', 'motorcycle'], ['motor_cycle', 'motorcycle'],
+  ['scooter', 'motor_scooter'], ['moped', 'motor_scooter'], ['motorscooter', 'motor_scooter'],
+  ['lorry', 'truck'], ['hgv', 'truck'],
+  ['bike', 'bicycle'], ['cycle', 'bicycle'], ['cycling', 'bicycle'],
+  ['walk', 'pedestrian'], ['walking', 'pedestrian'], ['foot', 'pedestrian'], ['on_foot', 'pedestrian'],
+]);
+
+/**
+ * Map forgiving profile spellings to the canonical wire value: whitespace and
+ * case are ignored, separators unified, and common synonyms accepted
+ * ("car" -> auto, "motorbike" -> motorcycle, "walk" -> pedestrian).
+ * Client methods apply this automatically.
+ */
+export function normalizeProfile(profile?: Profile | string | null): Profile | undefined {
+  if (profile == null) return undefined;
+  if (typeof profile !== 'string') {
     throw new KenyaMapsError('invalid_input', `unsupported routing profile (valid profiles: ${[...VALID_PROFILES].join(', ')})`);
   }
+  const canonical = profile.trim().toLowerCase().replace(/-/g, '_').replace(/_+/g, '_');
+  if (canonical === '') return undefined;
+  if (VALID_PROFILES.has(canonical)) return canonical as Profile;
+  const alias = PROFILE_ALIASES.get(canonical);
+  if (alias) return alias;
+  throw new KenyaMapsError('invalid_input', `unsupported routing profile (valid profiles: ${[...VALID_PROFILES].join(', ')})`);
+}
+
+/** Map "EN", "en-US", and "en_US" to the 2-letter lowercase ISO code "en". */
+export function normalizeLangCode(lang?: string | null): string | undefined {
+  if (lang == null) return undefined;
+  if (typeof lang !== 'string') {
+    throw new KenyaMapsError('invalid_input', 'lang must be a 2-letter lowercase ISO code');
+  }
+  const primary = lang.trim().toLowerCase().split(/[-_]/)[0];
+  if (primary === '') return undefined;
+  if (!/^[a-z]{2}$/.test(primary)) {
+    throw new KenyaMapsError('invalid_input', 'lang must be a 2-letter lowercase ISO code (or a locale such as en-US)');
+  }
+  return primary;
+}
+
+/** Trim/lowercase layer names and validate them against the known set. */
+export function normalizeLayers(layers?: readonly string[] | null): PlaceLayer[] | undefined {
+  if (layers == null) return undefined;
+  if (!Array.isArray(layers)) {
+    throw new KenyaMapsError('invalid_input', 'layers must be an array of layer names');
+  }
+  const normalized = layers.map((layer) => {
+    if (typeof layer !== 'string') {
+      throw new KenyaMapsError('invalid_input', 'invalid place layers');
+    }
+    return layer.trim().toLowerCase();
+  });
+  if (normalized.length > PLACE_LAYERS.size || new Set(normalized).size !== normalized.length ||
+      normalized.some((layer) => !PLACE_LAYERS.has(layer))) {
+    throw new KenyaMapsError('invalid_input', 'invalid place layers');
+  }
+  return normalized as PlaceLayer[];
 }
 
 export function haversineMeters(a: Point, b: Point): number {
@@ -556,7 +611,7 @@ export class KenyaMapsClient {
       throw new KenyaMapsError('invalid_input', `expected 2 to ${MAX_WAYPOINTS} waypoints`);
     }
     const waypoints = request.waypoints.map(pointPayload);
-    validateProfile(request.profile);
+    const profile = normalizeProfile(request.profile);
     const includeDirections = optionalBoolean(request.include_directions, 'include_directions');
     const departNow = optionalBoolean(request.depart_now, 'depart_now');
     const alternates = request.alternates ?? 0;
@@ -565,7 +620,7 @@ export class KenyaMapsClient {
       throw new KenyaMapsError('invalid_input', 'alternatives require two waypoints, static costing and a count from 0 to 2');
     }
     const payload: Record<string, unknown> = { waypoints };
-    if (request.profile != null) payload.profile = request.profile;
+    if (profile !== undefined) payload.profile = profile;
     if (includeDirections) payload.include_directions = true;
     if (departNow) payload.depart_now = true;
     if (alternates) payload.alternates = alternates;
@@ -583,12 +638,12 @@ export class KenyaMapsClient {
     ) {
       throw new KenyaMapsError('invalid_input', `matrix must contain 1 to ${MAX_MATRIX_PAIRS} source-target pairs`);
     }
-    validateProfile(request.profile);
+    const profile = normalizeProfile(request.profile);
     const payload: Record<string, unknown> = {
       sources: request.sources.map(pointPayload),
       targets: request.targets.map(pointPayload),
     };
-    if (request.profile != null) payload.profile = request.profile;
+    if (profile !== undefined) payload.profile = profile;
     return this.call<Matrix>('matrix', payload, signal);
   }
 
@@ -597,9 +652,9 @@ export class KenyaMapsClient {
     if (!Array.isArray(request.trace) || request.trace.length < 2 || request.trace.length > MAX_TRACE_POINTS) {
       throw new KenyaMapsError('invalid_input', `expected 2 to ${MAX_TRACE_POINTS} trace points`);
     }
-    validateProfile(request.profile);
+    const profile = normalizeProfile(request.profile);
     const payload: Record<string, unknown> = { trace: request.trace.map(pointPayload) };
-    if (request.profile != null) payload.profile = request.profile;
+    if (profile !== undefined) payload.profile = profile;
     return this.call<Route>('match', payload, signal);
   }
 
@@ -621,13 +676,11 @@ export class KenyaMapsClient {
       throw new KenyaMapsError('invalid_input', 'invalid search query');
     }
     validateIntegerLimit(request.limit, MAX_PLACES, 'limit');
-    if (request.lang != null && (typeof request.lang !== 'string' || !/^[a-z]{2}$/.test(request.lang))) {
-      throw new KenyaMapsError('invalid_input', 'lang must be a 2-letter lowercase ISO code');
-    }
+    const lang = normalizeLangCode(request.lang);
     const payload: Record<string, unknown> = { query: raw };
     if (request.near != null) payload.near = pointPayload(request.near);
     if (request.bbox != null) payload.bbox = bboxPayload(request.bbox);
-    if (request.lang != null) payload.lang = request.lang;
+    if (lang !== undefined) payload.lang = lang;
     if (request.limit != null) payload.limit = request.limit;
     return this.call<Place[]>('search', payload, signal);
   }
@@ -640,46 +693,53 @@ export class KenyaMapsClient {
     requireRequestObject(request, 'geocode request');
     const componentKeys = ['region', 'county', 'locality', 'postcode', 'district', 'house_number', 'street'] as const;
     const components = componentKeys.map((k) => request[k]);
+    const countryCode = typeof request.country_code === 'string'
+      ? request.country_code.trim().toUpperCase()
+      : request.country_code;
     if (!components.some((x) => typeof x === 'string' && x.trim()) ||
         components.some((x) => x != null && (typeof x !== 'string' ||
           new TextEncoder().encode(x).length > 128 || /[\u0000-\u001f\u007f-\u009f]/.test(x))) ||
-        (typeof request.country_code === 'string' && request.country_code !== '' && !/^[a-z]{2}$/i.test(request.country_code)) ||
-        (request.country_code != null && typeof request.country_code !== 'string')) {
+        (typeof countryCode === 'string' && countryCode !== '' && !/^[A-Z]{2}$/.test(countryCode)) ||
+        (countryCode != null && typeof countryCode !== 'string')) {
       throw new KenyaMapsError('invalid_input', 'invalid address components');
     }
-    validateGeocodeOptions(request);
+    const lang = normalizeLangCode(request.lang);
+    const layers = normalizeLayers(request.layers);
+    validateGeocodeOptions({ lang, limit: request.limit, layers });
     const payload: Record<string, unknown> = {};
-    if (typeof request.country_code === 'string' && request.country_code !== '') payload.country_code = request.country_code;
+    if (typeof countryCode === 'string' && countryCode !== '') payload.country_code = countryCode;
     for (const key of componentKeys) {
       const value = request[key];
       if (typeof value === 'string' && value !== '') payload[key] = value;
     }
     if (request.near != null) payload.near = pointPayload(request.near);
     if (request.bbox != null) payload.bbox = bboxPayload(request.bbox);
-    if (request.lang != null) payload.lang = request.lang;
+    if (lang !== undefined) payload.lang = lang;
     if (request.limit != null) payload.limit = request.limit;
-    if (request.layers != null) payload.layers = [...request.layers];
+    if (layers !== undefined) payload.layers = layers;
     return this.call<Place[]>('geocode', payload, signal);
   }
 
   async reverseSearch(request: ReverseSearchRequest, signal?: AbortSignal): Promise<Place[]> {
     requireRequestObject(request, 'reverse-search request');
-    validateGeocodeOptions(request);
+    const lang = normalizeLangCode(request.lang);
+    const layers = normalizeLayers(request.layers);
+    validateGeocodeOptions({ lang, limit: request.limit, layers });
     validateIntegerLimit(request.radius_meters, 50_000, 'radius_meters');
     const payload: Record<string, unknown> = { location: pointPayload(request.location) };
     if (request.radius_meters != null) payload.radius_meters = request.radius_meters;
-    if (request.lang != null) payload.lang = request.lang;
+    if (lang !== undefined) payload.lang = lang;
     if (request.limit != null) payload.limit = request.limit;
-    if (request.layers != null) payload.layers = [...request.layers];
+    if (layers !== undefined) payload.layers = layers;
     return this.call<Place[]>('reverse-search', payload, signal);
   }
 
   async snap(request: SnapRequest, signal?: AbortSignal): Promise<SnapResult> {
     requireRequestObject(request, 'snap request');
-    validateProfile(request.profile);
+    const profile = normalizeProfile(request.profile);
     validateIntegerLimit(request.max_distance_meters, 1000, 'max_distance_meters');
     const payload: Record<string, unknown> = { location: pointPayload(request.location) };
-    if (request.profile != null) payload.profile = request.profile;
+    if (profile !== undefined) payload.profile = profile;
     if (request.max_distance_meters != null) payload.max_distance_meters = request.max_distance_meters;
     return this.call<SnapResult>('snap', payload, signal);
   }

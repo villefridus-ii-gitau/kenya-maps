@@ -141,8 +141,80 @@ func (p Profile) Validate() error {
 	case "", Auto, Motorcycle, MotorScooter, Truck, Bicycle, Pedestrian:
 		return nil
 	default:
-		return fmt.Errorf("%w: unsupported routing profile", ErrInvalidInput)
+		return fmt.Errorf("%w: unsupported routing profile (valid profiles: auto, motorcycle, motor_scooter, truck, bicycle, pedestrian)", ErrInvalidInput)
 	}
+}
+
+// Normalize maps forgiving spellings of a routing profile to its canonical
+// wire value: surrounding whitespace and case are ignored, separators are
+// unified ("motor-scooter" == "motor_scooter"), and common synonyms are
+// accepted ("car"/"driving" -> auto, "motorbike" -> motorcycle, "scooter" ->
+// motor_scooter, "lorry" -> truck, "bike"/"cycling" -> bicycle,
+// "walk"/"walking"/"foot" -> pedestrian). The empty profile (the server
+// default) normalizes to itself. Client methods apply Normalize
+// automatically; Validate and the HTTP wire format remain canonical-only.
+func (p Profile) Normalize() (Profile, error) {
+	s := strings.ToLower(strings.TrimSpace(string(p)))
+	s = strings.ReplaceAll(s, "-", "_")
+	for strings.Contains(s, "__") {
+		s = strings.ReplaceAll(s, "__", "_")
+	}
+	if s == "" {
+		return "", nil
+	}
+	switch Profile(s) {
+	case Auto, Motorcycle, MotorScooter, Truck, Bicycle, Pedestrian:
+		return Profile(s), nil
+	}
+	switch s {
+	case "car", "automobile", "driving", "drive", "vehicle":
+		return Auto, nil
+	case "motorbike", "motor_bike", "motor_cycle":
+		return Motorcycle, nil
+	case "scooter", "moped", "motorscooter":
+		return MotorScooter, nil
+	case "lorry", "hgv":
+		return Truck, nil
+	case "bike", "cycle", "cycling":
+		return Bicycle, nil
+	case "walk", "walking", "foot", "on_foot":
+		return Pedestrian, nil
+	}
+	display := s
+	if len(display) > 32 {
+		display = display[:32] + "..."
+	}
+	return "", fmt.Errorf("%w: unsupported routing profile %q (valid profiles: auto, motorcycle, motor_scooter, truck, bicycle, pedestrian)", ErrInvalidInput, display)
+}
+
+// NormalizeLangCode maps forgiving language spellings to a 2-letter lowercase
+// ISO code: surrounding whitespace and case are ignored and a locale suffix
+// is dropped ("EN" -> "en", "en-US"/"en_US" -> "en"). The empty value (the
+// server default) normalizes to itself. Client methods apply it
+// automatically; Validate and the HTTP wire format remain strict.
+func NormalizeLangCode(lang string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(lang))
+	if idx := strings.IndexFunc(s, func(r rune) bool { return r == '-' || r == '_' }); idx >= 0 {
+		s = s[:idx]
+	}
+	if s == "" {
+		return "", nil
+	}
+	if !isValidLangCode(s) {
+		return "", fmt.Errorf("%w: language must be a 2-letter lowercase ISO code (or a locale such as en-US)", ErrInvalidInput)
+	}
+	return s, nil
+}
+
+func normalizeLayers(layers []string) ([]string, error) {
+	if layers == nil {
+		return nil, nil
+	}
+	normalized := make([]string, len(layers))
+	for i, layer := range layers {
+		normalized[i] = strings.ToLower(strings.TrimSpace(layer))
+	}
+	return normalized, nil
 }
 
 type RouteRequest struct {

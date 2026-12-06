@@ -23,14 +23,44 @@ import (
 
 var version = "dev"
 
+const usageText = `usage: kenya-maps [command]
+
+Commands:
+  check     Probe /readyz on KENYA_MAPS_LISTEN (exit 0 when ready)
+  health    Probe /healthz on KENYA_MAPS_LISTEN (exit 0 when healthy)
+  version   Print the kenya-maps version
+  help      Show this usage
+
+With no command, kenya-maps serves the maps API using KENYA_MAPS_* environment variables.
+`
+
+var knownEnvVars = []string{
+	"KENYA_MAPS_CONCURRENCY",
+	"KENYA_MAPS_ENGINE_TIMEOUT",
+	"KENYA_MAPS_LISTEN",
+	"KENYA_MAPS_LOG_FORMAT",
+	"KENYA_MAPS_PHOTON_URL",
+	"KENYA_MAPS_PREVIOUS_TOKEN",
+	"KENYA_MAPS_PREVIOUS_TOKEN_FILE",
+	"KENYA_MAPS_PRIVATE_HTTP",
+	"KENYA_MAPS_SHUTDOWN_TIMEOUT",
+	"KENYA_MAPS_TOKEN",
+	"KENYA_MAPS_TOKEN_FILE",
+	"KENYA_MAPS_VALHALLA_URL",
+}
+
 func main() {
-	if err := run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr); err != nil {
+	if err := run(os.Args[1:], os.Getenv, os.Environ(), os.Stdout, os.Stderr); err != nil {
 		slog.Error("kenya-maps", "error", err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+func run(args []string, getenv func(string) string, environ []string, stdout, stderr io.Writer) error {
+	if len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-help" || args[0] == "-h") {
+		_, err := fmt.Fprint(stdout, usageText)
+		return err
+	}
 	if len(args) == 1 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
 		_, err := fmt.Fprintln(stdout, version)
 		return err
@@ -43,6 +73,14 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 	if err != nil || port == "" {
 		return errors.New("KENYA_MAPS_LISTEN must be a host and port")
 	}
+	if portNumber, perr := strconv.Atoi(port); perr != nil {
+		// Named services (127.0.0.1:http) are legitimate; anything else is a typo.
+		if _, lookupErr := net.LookupPort("tcp", port); lookupErr != nil {
+			return fmt.Errorf("KENYA_MAPS_LISTEN port %q must be a number from 1 to 65535 or a known service name", port)
+		}
+	} else if portNumber < 1 || portNumber > 65535 {
+		return fmt.Errorf("KENYA_MAPS_LISTEN port %q must be a number from 1 to 65535", port)
+	}
 	if len(args) == 1 && (args[0] == "check" || args[0] == "health") {
 		path := "/readyz"
 		if args[0] == "health" {
@@ -51,7 +89,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 		return probeLocal(probeURL(host, port, path))
 	}
 	if len(args) != 0 {
-		return errors.New("usage: kenya-maps [check|health|version]")
+		hint := ""
+		if suggestion := suggestionFor(strings.TrimLeft(args[0], "-"), []string{"check", "health", "help", "version"}, 2); suggestion != "" {
+			hint = fmt.Sprintf(" (did you mean %q?)", suggestion)
+		}
+		return fmt.Errorf("unknown command %q%s\n%s", args[0], hint, strings.TrimSpace(usageText))
 	}
 
 	logger, err := newLogger(getenv("KENYA_MAPS_LOG_FORMAT"), stderr)
@@ -59,6 +101,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 		return err
 	}
 	slog.SetDefault(logger)
+	warnUnknownEnvVars(environ, logger)
 
 	tokens, err := loadTokens(getenv, logger)
 	if err != nil {
@@ -68,7 +111,13 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 	if raw := strings.TrimSpace(getenv("KENYA_MAPS_ENGINE_TIMEOUT")); raw != "" {
 		timeout, err = time.ParseDuration(raw)
 		if err != nil {
-			return errors.New("invalid KENYA_MAPS_ENGINE_TIMEOUT")
+			if _, numErr := strconv.ParseFloat(raw, 64); numErr == nil {
+				return fmt.Errorf("invalid KENYA_MAPS_ENGINE_TIMEOUT %q: include a unit such as ms or s", raw)
+			}
+			return fmt.Errorf("invalid KENYA_MAPS_ENGINE_TIMEOUT %q: use a duration such as 1500ms or 2s", raw)
+		}
+		if timeout <= 0 || timeout > 15*time.Second {
+			return errors.New("KENYA_MAPS_ENGINE_TIMEOUT must be positive and at most 15s")
 		}
 	}
 	shutdownTimeout := 10 * time.Second
@@ -81,15 +130,15 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 	concurrency := 8
 	if raw := strings.TrimSpace(getenv("KENYA_MAPS_CONCURRENCY")); raw != "" {
 		concurrency, err = strconv.Atoi(raw)
-		if err != nil {
-			return errors.New("invalid KENYA_MAPS_CONCURRENCY")
+		if err != nil || concurrency < 1 || concurrency > 64 {
+			return fmt.Errorf("invalid KENYA_MAPS_CONCURRENCY %q: must be an integer from 1 to 64", raw)
 		}
 	}
 	allowHTTP := false
 	if raw := strings.TrimSpace(getenv("KENYA_MAPS_PRIVATE_HTTP")); raw != "" {
-		allowHTTP, err = strconv.ParseBool(raw)
+		allowHTTP, err = parseBoolEnv(raw)
 		if err != nil {
-			return errors.New("invalid KENYA_MAPS_PRIVATE_HTTP")
+			return fmt.Errorf("invalid KENYA_MAPS_PRIVATE_HTTP %q: use true/false, yes/no, or on/off", raw)
 		}
 	}
 	backend, err := engine.New(engine.Config{
@@ -185,6 +234,81 @@ func newLogger(format string, out io.Writer) (*slog.Logger, error) {
 	default:
 		return nil, errors.New("KENYA_MAPS_LOG_FORMAT must be json or text")
 	}
+}
+
+// parseBoolEnv accepts the spellings operators actually put in env files
+// (yes/no and on/off in addition to strconv.ParseBool's set).
+func parseBoolEnv(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "t", "true", "yes", "y", "on":
+		return true, nil
+	case "0", "f", "false", "no", "n", "off":
+		return false, nil
+	default:
+		return false, errors.New("not a boolean")
+	}
+}
+
+// warnUnknownEnvVars flags misspelled KENYA_MAPS_* variables, which would
+// otherwise be silently ignored while the operator believes they took effect.
+// Only variable names (never values) are logged, with a closest-match hint.
+func warnUnknownEnvVars(environ []string, logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	known := make(map[string]struct{}, len(knownEnvVars))
+	for _, name := range knownEnvVars {
+		known[name] = struct{}{}
+	}
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, "KENYA_MAPS_") {
+			continue
+		}
+		if _, ok := known[name]; ok {
+			continue
+		}
+		attrs := []any{"name", name}
+		if suggestion := suggestionFor(name, knownEnvVars, 3); suggestion != "" {
+			attrs = append(attrs, "suggestion", suggestion)
+		}
+		logger.Warn("ignoring unrecognized kenya-maps environment variable", attrs...)
+	}
+}
+
+func suggestionFor(input string, candidates []string, maxDistance int) string {
+	best := ""
+	bestDistance := maxDistance + 1
+	for _, candidate := range candidates {
+		if distance := editDistance(input, candidate); distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	if bestDistance <= maxDistance {
+		return best
+	}
+	return ""
+}
+
+func editDistance(a, b string) int {
+	ar, br := []rune(a), []rune(b)
+	prev := make([]int, len(br)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ar); i++ {
+		cur := make([]int, len(br)+1)
+		cur[0] = i
+		for j := 1; j <= len(br); j++ {
+			cost := 1
+			if ar[i-1] == br[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, min(cur[j-1]+1, prev[j-1]+cost))
+		}
+		prev = cur
+	}
+	return prev[len(br)]
 }
 
 func loadTokens(getenv func(string) string, logger *slog.Logger) ([]string, error) {

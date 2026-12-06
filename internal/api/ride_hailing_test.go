@@ -15,7 +15,7 @@ import (
 
 func TestRideHailingGateway(t *testing.T) {
 	const features = `{"features":[{"geometry":{"type":"Point","coordinates":[36.81,-1.28]},"properties":{"name":"Kenya fixture","city":"Nairobi","osm_key":"amenity","osm_value":"hospital"}}]}`
-	const trip = `{"units":"kilometers","summary":{"length":2.345,"time":166.2},"legs":[{"summary":{"length":2.345,"time":166.2},"shape":"abc"}]}`
+	const trip = `{"units":"kilometers","summary":{"length":2.345,"time":166.2},"legs":[{"summary":{"length":2.345,"time":166.2},"shape":"??AA"}]}`
 	var upstreamCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamCalls.Add(1)

@@ -15,6 +15,9 @@ import (
 )
 
 func (e *Engine) Search(ctx context.Context, input maps.SearchRequest) ([]maps.Place, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
 	limit := input.Limit
 	if limit == 0 {
 		limit = 5
@@ -116,6 +119,9 @@ func decimal(value float64) string {
 }
 
 func (e *Engine) Reverse(ctx context.Context, point maps.Point) (maps.Place, error) {
+	if err := point.Validate(); err != nil {
+		return maps.Place{}, err
+	}
 	query := url.Values{"limit": {"1"}}
 	setPoint(query, point)
 	results, err := e.places(ctx, "reverse", query, 1, false)
@@ -200,7 +206,14 @@ func (e *Engine) places(ctx context.Context, action string, query url.Values, li
 		region := sanitizeText(p.Region)
 		postcode := sanitizeText(p.Postcode)
 		countryCode := strings.ToUpper(sanitizeText(p.CountryCode))
+		if len(countryCode) != 2 || !asciiLetter(countryCode[0]) || !asciiLetter(countryCode[1]) {
+			countryCode = ""
+		}
 		osmType := sanitizeText(p.OSMType)
+		osmID := p.OSMID
+		if osmID < 0 {
+			osmID = 0
+		}
 
 		locality := city
 		if locality == "" {
@@ -233,7 +246,7 @@ func (e *Engine) places(ctx context.Context, action string, query url.Values, li
 			Postcode:    postcode,
 			CountryCode: countryCode,
 			OSMType:     osmType,
-			OSMID:       p.OSMID,
+			OSMID:       osmID,
 		}
 		if includeOSMTags {
 			place.OSMKey = sanitizeText(p.OSMKey)
@@ -247,18 +260,32 @@ func (e *Engine) places(ctx context.Context, action string, query url.Values, li
 	return results, nil
 }
 
+const maxSanitizedTextRunes = 512
+
 func sanitizeText(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	if strings.IndexFunc(s, unicode.IsControl) < 0 {
-		return s
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		s = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, s))
 	}
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
+	// Bound upstream-controlled text so a compromised/misbehaving provider
+	// cannot amplify a 2 MiB response into unbounded client-facing strings.
+	if len(s) > maxSanitizedTextRunes {
+		runes := []rune(s)
+		if len(runes) > maxSanitizedTextRunes {
+			s = string(runes[:maxSanitizedTextRunes])
 		}
-		return r
-	}, s))
+	}
+	return s
+}
+
+func asciiLetter(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }

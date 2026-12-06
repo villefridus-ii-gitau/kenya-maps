@@ -87,6 +87,9 @@ func (e *Engine) Route(ctx context.Context, input maps.RouteRequest) (maps.Route
 }
 
 func (e *Engine) Match(ctx context.Context, input maps.MatchRequest) (maps.Route, error) {
+	if err := input.Validate(); err != nil {
+		return maps.Route{}, err
+	}
 	return e.findRoute(ctx, "trace_route", valhallaRequest{
 		Shape: input.Trace, ShapeMatch: "map_snap", Costing: input.Profile,
 		Units: "kilometers", ShapeFormat: "polyline6", DirectionsType: "none",
@@ -123,16 +126,27 @@ func (e *Engine) findRoute(ctx context.Context, action string, request valhallaR
 	return result, nil
 }
 
+const (
+	maxValhallaLegs      = 512
+	maxValhallaManeuvers = 10000
+)
+
 func convertValhallaTrip(trip valhallaTrip, expectedLegs int) (maps.Route, error) {
 	summary, err := trip.Summary.travelTime()
-	if err != nil || (trip.Units != "" && trip.Units != "kilometers") || len(trip.Legs) == 0 ||
+	if err != nil || (trip.Units != "" && trip.Units != "kilometers") || len(trip.Legs) == 0 || len(trip.Legs) > maxValhallaLegs ||
 		(expectedLegs > 0 && len(trip.Legs) != expectedLegs) {
 		return maps.Route{}, maps.ErrUnavailable
 	}
 	result := maps.Route{TravelTime: summary, Legs: make([]maps.Leg, 0, len(trip.Legs))}
 	for _, leg := range trip.Legs {
 		travel, err := leg.Summary.travelTime()
-		if err != nil || leg.Shape == "" {
+		if err != nil || leg.Shape == "" || len(leg.Maneuvers) > maxValhallaManeuvers {
+			return maps.Route{}, maps.ErrUnavailable
+		}
+		// Fail closed on a shape clients cannot decode, and bound maneuver
+		// indices to points that actually exist in that shape.
+		shapePoints, err := maps.DecodePolyline6(leg.Shape)
+		if err != nil {
 			return maps.Route{}, maps.ErrUnavailable
 		}
 		out := maps.Leg{TravelTime: travel, Shape: leg.Shape}
@@ -141,7 +155,8 @@ func convertValhallaTrip(trip valhallaTrip, expectedLegs int) (maps.Route, error
 		}
 		for _, maneuver := range leg.Maneuvers {
 			travel, err := maneuver.travelTime()
-			if err != nil || maneuver.BeginShapeIndex < 0 || maneuver.EndShapeIndex < maneuver.BeginShapeIndex {
+			if err != nil || maneuver.BeginShapeIndex < 0 || maneuver.EndShapeIndex < maneuver.BeginShapeIndex ||
+				maneuver.EndShapeIndex >= len(shapePoints) {
 				return maps.Route{}, maps.ErrUnavailable
 			}
 			out.Maneuvers = append(out.Maneuvers, maps.Maneuver{
@@ -155,6 +170,9 @@ func convertValhallaTrip(trip valhallaTrip, expectedLegs int) (maps.Route, error
 }
 
 func (e *Engine) Matrix(ctx context.Context, input maps.MatrixRequest) (maps.Matrix, error) {
+	if err := input.Validate(); err != nil {
+		return maps.Matrix{}, err
+	}
 	verbose := false
 	request := valhallaRequest{
 		Sources: input.Sources, Targets: input.Targets, Costing: input.Profile,

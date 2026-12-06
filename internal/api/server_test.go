@@ -22,7 +22,7 @@ const token = "test-only-token-0123456789abcdefghijklmnopqrstuvwxyz"
 var waypoints = []maps.Point{{Lat: -1.28, Lon: 36.81}, {Lat: -1.31, Lon: 36.83}}
 
 func TestProviderContracts(t *testing.T) {
-	const trip = `{"trip":{"summary":{"length":2.345,"time":166.2},"legs":[{"summary":{"length":2.345,"time":166.2},"shape":"abc","maneuvers":[{"length":2.345,"time":166.2,"instruction":"Head east.","begin_shape_index":0,"end_shape_index":2}]}]}}`
+	const trip = `{"trip":{"summary":{"length":2.345,"time":166.2},"legs":[{"summary":{"length":2.345,"time":166.2},"shape":"??A?A?","maneuvers":[{"length":2.345,"time":166.2,"instruction":"Head east.","begin_shape_index":0,"end_shape_index":2}]}]}}`
 	const features = `{"features":[{"geometry":{"type":"Point","coordinates":[36.81,-1.28]},"properties":{"name":"Test facility","city":"Nairobi","countrycode":"KE","osm_id":123,"osm_type":"N"}}]}`
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -33,7 +34,10 @@ func Endpoint(raw string, allowPrivateHTTP bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.ForceQuery ||
 		u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "#") {
-		return nil, errors.New("invalid maps endpoint")
+		if err == nil && u != nil && u.Scheme == "" {
+			return nil, errors.New("invalid maps endpoint: include a scheme such as https://maps.example.org")
+		}
+		return nil, errors.New("invalid maps endpoint: must not contain credentials, a query, or a fragment and must include a host")
 	}
 	if portStr := u.Port(); portStr != "" {
 		port, err := strconv.Atoi(portStr)
@@ -63,11 +67,14 @@ func Endpoint(raw string, allowPrivateHTTP bool) (*url.URL, error) {
 		}
 		return nil, errors.New("maps endpoint requires HTTPS")
 	default:
-		return nil, errors.New("maps endpoint requires HTTPS")
+		return nil, errors.New("maps endpoint requires HTTPS (check for a misspelled scheme such as https://)")
 	}
 }
 
 func isLoopbackHost(host string) bool {
+	// A trailing dot is the DNS root marker (http://localhost./, http://127.0.0.1./)
+	// and still resolves to the same loopback host.
+	host = strings.TrimSuffix(host, ".")
 	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
 		return true
 	}
@@ -81,7 +88,7 @@ func isPrivateOrInternalHost(host string) bool {
 	if isLoopbackHost(host) {
 		return true
 	}
-	if addr, err := netip.ParseAddr(host); err == nil {
+	if addr, err := netip.ParseAddr(strings.TrimSuffix(host, ".")); err == nil {
 		a := addr.Unmap()
 		// Explicitly exclude link-local (169.254.0.0/16, fe80::/10) to block cloud IMDS SSRF.
 		return a.IsPrivate() || cgnatPrefix.Contains(a)
@@ -134,6 +141,13 @@ func Client(timeout time.Duration, custom *http.Client) *http.Client {
 		}}
 	}
 	client := *custom
+	// A typed-nil Transport such as (*http.Transport)(nil) would panic inside
+	// RoundTrip; fall back to the default transport instead.
+	if client.Transport != nil {
+		if v := reflect.ValueOf(client.Transport); v.Kind() == reflect.Pointer && v.IsNil() {
+			client.Transport = nil
+		}
+	}
 	client.Timeout = timeout
 	client.Jar = nil
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
@@ -144,6 +158,15 @@ func Client(timeout time.Duration, custom *http.Client) *http.Client {
 
 // Request sends a bounded JSON HTTP request and returns status, raw body, and any transport error.
 func Request(ctx context.Context, client *http.Client, base *url.URL, method, path, token string, query url.Values, payload any) (int, []byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if client == nil {
+		return 0, nil, errors.New("maps http client is not configured")
+	}
+	if base == nil {
+		return 0, nil, errors.New("maps endpoint is not configured")
+	}
 	endpoint := base.JoinPath(path)
 	if len(query) > 0 {
 		endpoint.RawQuery = query.Encode()

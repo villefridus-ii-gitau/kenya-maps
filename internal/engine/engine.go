@@ -41,8 +41,16 @@ func New(config Config) (*Engine, error) {
 	return &Engine{valhalla: valhalla, photon: photon, http: httpx.Client(config.Timeout, nil)}, nil
 }
 
+func contextOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
 // Ready probes Valhalla (and Photon when configured) concurrently within a 1s budget.
 func (e *Engine) Ready(ctx context.Context) bool {
+	ctx = contextOrBackground(ctx)
 	if e == nil || e.valhalla == nil {
 		return false
 	}

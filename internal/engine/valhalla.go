@@ -195,6 +195,10 @@ func (e *Engine) Matrix(ctx context.Context, input maps.MatrixRequest) (maps.Mat
 }
 
 func (e *Engine) callValhalla(ctx context.Context, action string, request valhallaRequest, output any) error {
+	ctx = contextOrBackground(ctx)
+	if e == nil || e.http == nil || e.valhalla == nil {
+		return maps.ErrNotConfigured
+	}
 	if request.Costing == "" {
 		request.Costing = maps.Auto
 	}

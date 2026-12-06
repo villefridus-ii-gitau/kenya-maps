@@ -29,6 +29,8 @@ type Config struct {
 }
 
 // Client can be shared by concurrent callers. It makes one attempt per call.
+// A nil context passed to any method is treated as context.Background()
+// rather than causing a panic.
 type Client struct {
 	endpoint *url.URL
 	token    string
@@ -57,11 +59,13 @@ func NewClient(config Config) (*Client, error) {
 }
 
 // ValidateToken accepts an opaque token composed of 32 to 256 printable non-space ASCII bytes.
+// It is intentionally strict: remove surrounding whitespace or a trailing newline
+// (LoadToken does this for file and literal sources) before validating.
 func ValidateToken(token string) error {
 	if len(token) < MinTokenLength || len(token) > MaxTokenLength || strings.IndexFunc(token, func(r rune) bool {
 		return r < '!' || r > '~'
 	}) >= 0 {
-		return errors.New("maps token must contain 32 to 256 printable non-space ASCII characters")
+		return errors.New("maps token must contain 32 to 256 printable non-space ASCII characters (trim surrounding whitespace and newlines)")
 	}
 	return nil
 }
@@ -82,11 +86,15 @@ func LoadToken(token, tokenFile string) (string, error) {
 		if err != nil || !info.Mode().IsRegular() {
 			return "", errors.New("maps token file must be a regular file")
 		}
-		raw, err := io.ReadAll(io.LimitReader(file, MaxTokenLength+3))
-		if err != nil || len(raw) > MaxTokenLength+2 {
+		raw, err := io.ReadAll(io.LimitReader(file, MaxTokenLength+16))
+		if err != nil || len(raw) > MaxTokenLength+8 {
 			return "", errors.New("cannot read maps token file")
 		}
-		token = strings.TrimRight(string(raw), "\r\n")
+		// Tolerate a UTF-8 BOM (common when the secret file was created on
+		// Windows) and trailing whitespace/newlines left by text editors.
+		token = strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff"))
+	} else {
+		token = strings.TrimSpace(strings.TrimPrefix(token, "\ufeff"))
 	}
 	if err := ValidateToken(token); err != nil {
 		return "", err
@@ -111,7 +119,18 @@ func (c *Client) Ready(ctx context.Context) error {
 	return c.probe(ctx, "readyz")
 }
 
+// contextOrBackground treats a nil context as context.Background() so a
+// common caller mistake fails as an ordinary (time-bounded) request instead
+// of panicking inside net/http.
+func contextOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
 func (c *Client) probe(ctx context.Context, path string) error {
+	ctx = contextOrBackground(ctx)
 	if c == nil || c.http == nil || c.endpoint == nil {
 		return ErrNotConfigured
 	}
@@ -188,6 +207,7 @@ func (c *Client) Snap(ctx context.Context, request SnapRequest) (SnapResult, err
 }
 
 func call[T any](ctx context.Context, c *Client, method string, request any) (T, error) {
+	ctx = contextOrBackground(ctx)
 	var zero T
 	if c == nil || c.http == nil || c.endpoint == nil {
 		return zero, ErrNotConfigured
@@ -202,7 +222,7 @@ func call[T any](ctx context.Context, c *Client, method string, request any) (T,
 	}
 	switch status {
 	case http.StatusOK:
-		if json.Unmarshal(raw, &result) == nil && result != nil {
+		if json.Unmarshal(raw, &result) == nil && result != nil && validResult(result) {
 			return *result, nil
 		}
 		err = ErrUnavailable
@@ -226,4 +246,61 @@ func call[T any](ctx context.Context, c *Client, method string, request any) (T,
 		err = ErrUnavailable
 	}
 	return zero, fmt.Errorf("%w (HTTP %d)", err, status)
+}
+
+// validResult rejects structurally impossible success payloads (for example a
+// misconfigured proxy or hand-written stub returning `{}` for a route) so
+// callers get ErrUnavailable instead of a silently empty zero value.
+func validResult[T any](result *T) bool {
+	switch v := any(result).(type) {
+	case *Route:
+		if len(v.Legs) == 0 || v.DistanceMeters < 0 || v.DurationSeconds < 0 {
+			return false
+		}
+		for _, leg := range v.Legs {
+			if leg.Shape == "" || leg.DistanceMeters < 0 || leg.DurationSeconds < 0 {
+				return false
+			}
+			for _, maneuver := range leg.Maneuvers {
+				if maneuver.DistanceMeters < 0 || maneuver.DurationSeconds < 0 ||
+					maneuver.BeginShapeIndex < 0 || maneuver.EndShapeIndex < maneuver.BeginShapeIndex {
+					return false
+				}
+			}
+		}
+		for _, alternate := range v.Alternates {
+			if !validResult(&alternate) {
+				return false
+			}
+		}
+		return true
+	case *Matrix:
+		if v.Rows == nil {
+			return false
+		}
+		for _, row := range v.Rows {
+			if row == nil {
+				return false
+			}
+			for _, cell := range row {
+				if cell != nil && (cell.DistanceMeters < 0 || cell.DurationSeconds < 0) {
+					return false
+				}
+			}
+		}
+		return true
+	case *Place:
+		return v.Location.Validate() == nil
+	case *[]Place:
+		for _, place := range *v {
+			if place.Location.Validate() != nil {
+				return false
+			}
+		}
+		return true
+	case *SnapResult:
+		return v.Location.Validate() == nil && v.DistanceMeters >= 0 && v.OSMWayID >= 0
+	default:
+		return true
+	}
 }

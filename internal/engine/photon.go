@@ -141,7 +141,8 @@ func formatBBox(b maps.BoundingBox) string {
 }
 
 func (e *Engine) places(ctx context.Context, action string, query url.Values, limit int, includeOSMTags bool) ([]maps.Place, error) {
-	if e.photon == nil {
+	ctx = contextOrBackground(ctx)
+	if e == nil || e.http == nil || e.photon == nil {
 		return nil, maps.ErrNotConfigured
 	}
 	status, raw, err := httpx.Request(ctx, e.http, e.photon, http.MethodGet, action, "", query, nil)

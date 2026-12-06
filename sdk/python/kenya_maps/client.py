@@ -12,6 +12,7 @@ import stat
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from unicodedata import category
 from typing import Any, List, Optional, Sequence
@@ -188,12 +189,74 @@ def _validate_integer_limit(value: Optional[int], maximum: int, field: str) -> N
 def _validate_geocode_options(lang: Optional[str], limit: Optional[int], layers: Sequence[str]) -> None:
     known = frozenset(("house", "street", "locality", "district", "city", "county", "state", "country", "other"))
     _validate_integer_limit(limit, MAX_PLACES, "limit")
-    if lang and not _LANG_RE.fullmatch(lang):
+    if lang is not None and (not isinstance(lang, str) or (lang != "" and not _LANG_RE.fullmatch(lang))):
         raise InvalidInputError("lang must be a 2-letter lowercase ISO code")
+    if layers is None:
+        layers = ()
+    if isinstance(layers, (str, bytes)) or not isinstance(layers, Sequence):
+        raise InvalidInputError("layers must be a sequence of layer names")
     if len(layers) > len(known) or any(not isinstance(layer, str) or layer not in known for layer in layers):
         raise InvalidInputError("invalid place layers")
     if len(set(layers)) != len(layers):
         raise InvalidInputError("duplicate place layers")
+
+
+def _coerce_point(value: Any, field: str = "point") -> Point:
+    """Accept a Point or a {"lat": ..., "lon": ...} mapping; reject everything else cleanly."""
+    if isinstance(value, Point):
+        value.validate()
+        return value
+    if isinstance(value, Mapping):
+        try:
+            point = Point(lat=value["lat"], lon=value["lon"])  # type: ignore[arg-type]
+        except KeyError as exc:
+            raise InvalidInputError(f"{field} must include lat and lon") from exc
+        point.validate()
+        return point
+    raise InvalidInputError(f"{field} must be a Point or a mapping with lat and lon")
+
+
+def _coerce_bbox(value: Any, field: str = "bbox") -> BoundingBox:
+    if isinstance(value, BoundingBox):
+        value.validate()
+        return value
+    if isinstance(value, Mapping):
+        try:
+            bbox = BoundingBox(
+                min_lon=value["min_lon"], min_lat=value["min_lat"],  # type: ignore[arg-type]
+                max_lon=value["max_lon"], max_lat=value["max_lat"],
+            )
+        except KeyError as exc:
+            raise InvalidInputError(f"{field} must include min_lon, min_lat, max_lon, and max_lat") from exc
+        bbox.validate()
+        return bbox
+    raise InvalidInputError(f"{field} must be a BoundingBox or a mapping with min_lon, min_lat, max_lon, and max_lat")
+
+
+def _coerce_points(value: Any, field: str, minimum: int, maximum: int) -> List[Point]:
+    if value is None or isinstance(value, (str, bytes)):
+        raise InvalidInputError(f"{field} must be a sequence of points")
+    try:
+        items = list(value)
+    except TypeError as exc:
+        raise InvalidInputError(f"{field} must be a sequence of points") from exc
+    if not (minimum <= len(items) <= maximum):
+        raise InvalidInputError(f"expected {minimum} to {maximum} {field}")
+    return [_coerce_point(item, f"{field} entry") for item in items]
+
+
+def _coerce_profile(profile: Optional[str]) -> Optional[str]:
+    if profile is None:
+        return None
+    if not isinstance(profile, str) or profile not in PROFILES:
+        raise InvalidInputError(f"unsupported routing profile (valid profiles: {', '.join(sorted(PROFILES))})")
+    return profile
+
+
+def _coerce_bool_flag(value: Any, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise InvalidInputError(f"{field} must be a boolean")
+    return value
 
 
 def _has_control_chars(value: str) -> bool:
@@ -201,7 +264,7 @@ def _has_control_chars(value: str) -> bool:
 
 
 def _is_loopback_host(host: str) -> bool:
-    lower = host.lower()
+    lower = host.lower().rstrip(".")
     if lower == "localhost" or lower.endswith(".localhost"):
         return True
     try:
@@ -235,8 +298,8 @@ def _is_private_or_internal_host(host: str) -> bool:
 
 
 def validate_endpoint(raw: str, allow_private_http: bool = False) -> str:
-    if not raw or raw.strip() != raw or _has_control_chars(raw) or "#" in raw:
-        raise InvalidInputError("invalid maps endpoint")
+    if not isinstance(raw, str) or not raw or raw.strip() != raw or _has_control_chars(raw) or "#" in raw:
+        raise InvalidInputError("invalid maps endpoint: include a scheme such as https://maps.example.org")
     parsed = urllib.parse.urlsplit(raw)
     if not parsed.hostname or parsed.username is not None or parsed.password is not None:
         raise InvalidInputError("invalid maps endpoint")
@@ -262,38 +325,51 @@ def validate_endpoint(raw: str, allow_private_http: bool = False) -> str:
         if allow_private_http:
             raise InvalidInputError("maps plaintext HTTP endpoint must target loopback or a private/internal host")
         raise InvalidInputError("maps endpoint requires HTTPS")
-    raise InvalidInputError("maps endpoint requires HTTPS")
+    raise InvalidInputError("maps endpoint requires HTTPS (check for a misspelled scheme such as https://)")
 
 
 def validate_token(token: str) -> None:
-    if not (MIN_TOKEN_LENGTH <= len(token) <= MAX_TOKEN_LENGTH) or any(
+    if not isinstance(token, str) or not (MIN_TOKEN_LENGTH <= len(token) <= MAX_TOKEN_LENGTH) or any(
         ord(ch) < 0x21 or ord(ch) > 0x7E for ch in token
     ):
-        raise InvalidInputError("maps token must contain 32 to 256 printable non-space ASCII characters")
+        raise InvalidInputError(
+            "maps token must contain 32 to 256 printable non-space ASCII characters "
+            "(trim surrounding whitespace and newlines)"
+        )
 
 
 def load_token(token: str = "", token_file: str = "") -> str:
+    if token is not None and not isinstance(token, str):
+        raise InvalidInputError("maps token must be a string")
+    if token_file is not None and token_file != "" and not isinstance(token_file, (str, os.PathLike)):
+        raise InvalidInputError("maps token file must be a filesystem path")
+    token = token or ""
     if token_file:
-        if token:
+        if token.strip():
             raise InvalidInputError("configure one maps token source")
         try:
             st = os.stat(token_file)
             if not stat.S_ISREG(st.st_mode):
                 raise InvalidInputError("maps token file must be a regular file")
             with open(token_file, "rb") as handle:
-                raw = handle.read(MAX_TOKEN_LENGTH + 3)
+                raw = handle.read(MAX_TOKEN_LENGTH + 16)
+        except InvalidInputError:
+            raise
         except OSError as exc:
             raise InvalidInputError("cannot read maps token file") from exc
-        if len(raw) > MAX_TOKEN_LENGTH + 2:
+        if len(raw) > MAX_TOKEN_LENGTH + 8:
             raise InvalidInputError("cannot read maps token file")
-        token = raw.decode("ascii", errors="replace").rstrip("\r\n")
+        # utf-8-sig transparently strips a BOM left by Windows editors.
+        token = raw.decode("utf-8-sig", errors="replace").strip()
+    else:
+        token = token.strip().strip("\ufeff").strip()
     validate_token(token)
     return token
 
 
 def haversine_meters(a: Point, b: Point) -> float:
-    a.validate()
-    b.validate()
+    a = _coerce_point(a, "a")
+    b = _coerce_point(b, "b")
     to_rad = math.pi / 180.0
     d_lat = (b.lat - a.lat) * to_rad
     d_lon = (b.lon - a.lon) * to_rad
@@ -305,6 +381,8 @@ def haversine_meters(a: Point, b: Point) -> float:
 
 
 def decode_polyline6(encoded: str) -> list[Point]:
+    if not isinstance(encoded, str):
+        raise InvalidInputError("polyline must be a string")
     if not encoded:
         raise InvalidInputError("empty polyline")
     points: list[Point] = []
@@ -341,6 +419,37 @@ def decode_polyline6(encoded: str) -> list[Point]:
     return points
 
 
+def _response_int(value: Any, field: str) -> int:
+    if type(value) is not int or value < 0:
+        raise UnavailableError(f"invalid {field} in maps response")
+    return value
+
+
+def _response_str(value: Any, field: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise UnavailableError(f"invalid {field} in maps response")
+    return value
+
+
+def _response_point(value: Any) -> Point:
+    if not isinstance(value, Mapping):
+        raise UnavailableError("invalid location in maps response")
+    lat, lon = value.get("lat"), value.get("lon")
+    if (
+        isinstance(lat, bool) or isinstance(lon, bool)
+        or not isinstance(lat, (int, float)) or not isinstance(lon, (int, float))
+    ):
+        raise UnavailableError("invalid location in maps response")
+    point = Point(lat=float(lat), lon=float(lon))
+    try:
+        point.validate()
+    except InvalidInputError as exc:
+        raise UnavailableError("invalid location in maps response") from exc
+    return point
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         return None
@@ -357,10 +466,14 @@ class KenyaMapsClient:
         allow_private_http: bool = False,
         ssl_context: Optional[ssl.SSLContext] = None,
     ) -> None:
+        if not isinstance(allow_private_http, bool):
+            raise InvalidInputError("allow_private_http must be a boolean")
+        if ssl_context is not None and not isinstance(ssl_context, ssl.SSLContext):
+            raise InvalidInputError("ssl_context must be an ssl.SSLContext or None")
         self._base_url = validate_endpoint(base_url, allow_private_http=allow_private_http)
         validate_token(token)
-        if not math.isfinite(timeout) or timeout <= 0 or timeout > 30.0:
-            raise InvalidInputError("maps timeout must be positive and at most 30 seconds")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0 or timeout > 30.0:
+            raise InvalidInputError("maps timeout must be a number, positive and at most 30 seconds")
         self._token = token
         self._timeout = timeout
         if ssl_context is None:
@@ -385,21 +498,21 @@ class KenyaMapsClient:
         depart_now: bool = False,
         alternates: int = 0,
     ) -> Route:
-        if not (2 <= len(waypoints) <= MAX_WAYPOINTS):
-            raise InvalidInputError(f"expected 2 to {MAX_WAYPOINTS} waypoints")
-        if profile is not None and profile not in PROFILES:
-            raise InvalidInputError("unsupported routing profile")
-        payload: dict[str, Any] = {"waypoints": [p.to_dict() for p in waypoints]}
+        points = _coerce_points(waypoints, "waypoints", 2, MAX_WAYPOINTS)
+        profile = _coerce_profile(profile)
+        include_directions = _coerce_bool_flag(include_directions, "include_directions")
+        depart_now = _coerce_bool_flag(depart_now, "depart_now")
+        if type(alternates) is not int or not (0 <= alternates <= MAX_ROUTE_ALTERNATES) or (
+            alternates > 0 and (len(points) != 2 or depart_now)
+        ):
+            raise InvalidInputError("alternatives require two waypoints, static costing and a count from 0 to 2")
+        payload: dict[str, Any] = {"waypoints": [p.to_dict() for p in points]}
         if profile:
             payload["profile"] = profile
         if include_directions:
             payload["include_directions"] = True
         if depart_now:
             payload["depart_now"] = True
-        if type(alternates) is not int or not (0 <= alternates <= MAX_ROUTE_ALTERNATES) or (
-            alternates > 0 and (len(waypoints) != 2 or depart_now)
-        ):
-            raise InvalidInputError("alternatives require two waypoints, static costing and a count from 0 to 2")
         if alternates:
             payload["alternates"] = alternates
         data = self._call("route", payload)
@@ -411,13 +524,14 @@ class KenyaMapsClient:
         targets: Sequence[Point],
         profile: Optional[str] = None,
     ) -> Matrix:
-        if not sources or not targets or len(sources) * len(targets) > MAX_MATRIX_PAIRS:
+        source_points = _coerce_points(sources, "sources", 1, MAX_MATRIX_PAIRS)
+        target_points = _coerce_points(targets, "targets", 1, MAX_MATRIX_PAIRS)
+        if len(source_points) * len(target_points) > MAX_MATRIX_PAIRS:
             raise InvalidInputError(f"matrix must contain 1 to {MAX_MATRIX_PAIRS} source-target pairs")
-        if profile is not None and profile not in PROFILES:
-            raise InvalidInputError("unsupported routing profile")
+        profile = _coerce_profile(profile)
         payload: dict[str, Any] = {
-            "sources": [p.to_dict() for p in sources],
-            "targets": [p.to_dict() for p in targets],
+            "sources": [p.to_dict() for p in source_points],
+            "targets": [p.to_dict() for p in target_points],
         }
         if profile:
             payload["profile"] = profile
@@ -436,8 +550,8 @@ class KenyaMapsClient:
                 elif isinstance(cell, dict):
                     parsed_row.append(
                         TravelTime(
-                            distance_meters=int(cell["distance_meters"]),
-                            duration_seconds=int(cell["duration_seconds"]),
+                            distance_meters=_response_int(cell.get("distance_meters"), "distance_meters"),
+                            duration_seconds=_response_int(cell.get("duration_seconds"), "duration_seconds"),
                         )
                     )
                 else:
@@ -446,11 +560,9 @@ class KenyaMapsClient:
         return Matrix(rows=tuple(rows))
 
     def match(self, trace: Sequence[Point], profile: Optional[str] = None) -> Route:
-        if not (2 <= len(trace) <= MAX_TRACE_POINTS):
-            raise InvalidInputError(f"expected 2 to {MAX_TRACE_POINTS} trace points")
-        if profile is not None and profile not in PROFILES:
-            raise InvalidInputError("unsupported routing profile")
-        payload: dict[str, Any] = {"trace": [p.to_dict() for p in trace]}
+        points = _coerce_points(trace, "trace", 2, MAX_TRACE_POINTS)
+        profile = _coerce_profile(profile)
+        payload: dict[str, Any] = {"trace": [p.to_dict() for p in points]}
         if profile:
             payload["profile"] = profile
         data = self._call("match", payload)
@@ -464,20 +576,22 @@ class KenyaMapsClient:
         lang: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> list[Place]:
+        if not isinstance(query, str):
+            raise InvalidInputError("query must be a string")
         if len(query.encode("utf-8")) > MAX_RAW_QUERY_BYTES or _has_control_chars(query):
             raise InvalidInputError("invalid search text")
         trimmed = query.strip()
         if len(trimmed.encode("utf-8")) > MAX_QUERY_BYTES or len(trimmed) < MIN_QUERY_RUNES:
             raise InvalidInputError("invalid search text")
-        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not (0 <= limit <= MAX_PLACES)):
+        if limit is not None and (type(limit) is not int or not (0 <= limit <= MAX_PLACES)):
             raise InvalidInputError(f"limit must be 0 to {MAX_PLACES}")
-        if lang is not None and not _LANG_RE.match(lang):
+        if lang is not None and (not isinstance(lang, str) or not _LANG_RE.match(lang)):
             raise InvalidInputError("lang must be a 2-letter lowercase ISO code")
         payload: dict[str, Any] = {"query": query}
         if near is not None:
-            payload["near"] = near.to_dict()
+            payload["near"] = _coerce_point(near, "near").to_dict()
         if bbox is not None:
-            payload["bbox"] = bbox.to_dict()
+            payload["bbox"] = _coerce_bbox(bbox).to_dict()
         if lang is not None:
             payload["lang"] = lang
         if limit is not None:
@@ -488,7 +602,7 @@ class KenyaMapsClient:
         return [self._parse_place(item) for item in data]
 
     def reverse(self, location: Point) -> Place:
-        data = self._call("reverse", location.to_dict())
+        data = self._call("reverse", _coerce_point(location, "location").to_dict())
         return self._parse_place(data)
 
     def geocode(
@@ -516,9 +630,9 @@ class KenyaMapsClient:
             raise InvalidInputError("invalid address components")
         payload: dict[str, Any] = {key: value for key, value in fields.items() if value}
         if near is not None:
-            payload["near"] = near.to_dict()
+            payload["near"] = _coerce_point(near, "near").to_dict()
         if bbox is not None:
-            payload["bbox"] = bbox.to_dict()
+            payload["bbox"] = _coerce_bbox(bbox).to_dict()
         if lang is not None:
             payload["lang"] = lang
         if limit is not None:
@@ -532,7 +646,7 @@ class KenyaMapsClient:
         lang: Optional[str] = None, limit: Optional[int] = None,
         layers: Sequence[str] = (),
     ) -> list[Place]:
-        payload: dict[str, Any] = {"location": location.to_dict()}
+        payload: dict[str, Any] = {"location": _coerce_point(location, "location").to_dict()}
         _validate_geocode_options(lang, limit, layers)
         _validate_integer_limit(radius_meters, 50_000, "radius_meters")
         if radius_meters is not None:
@@ -555,28 +669,22 @@ class KenyaMapsClient:
         self, location: Point, *, profile: Optional[str] = None,
         max_distance_meters: Optional[int] = None,
     ) -> SnapResult:
-        payload: dict[str, Any] = {"location": location.to_dict()}
+        payload: dict[str, Any] = {"location": _coerce_point(location, "location").to_dict()}
+        profile = _coerce_profile(profile)
         if profile is not None:
-            if profile not in PROFILES:
-                raise InvalidInputError("unsupported routing profile")
             payload["profile"] = profile
         _validate_integer_limit(max_distance_meters, 1000, "max_distance_meters")
         if max_distance_meters is not None:
             payload["max_distance_meters"] = max_distance_meters
         data = self._call("snap", payload)
-        if not isinstance(data, dict) or not isinstance(data.get("location"), dict):
+        if not isinstance(data, dict):
             raise UnavailableError("invalid snap response")
-        position = data["location"]
-        try:
-            snapped = Point(lat=float(position["lat"]), lon=float(position["lon"]))
-            snapped.validate()
-            meters = data["distance_meters"]
-            way = data.get("osm_way_id", 0)
-            side = data.get("side_of_street", "")
-            if type(meters) is not int or meters < 0 or type(way) is not int or way < 0 or not isinstance(side, str):
-                raise ValueError("invalid snap metadata")
-        except (KeyError, TypeError, ValueError, InvalidInputError) as exc:
-            raise UnavailableError("invalid snap response") from exc
+        snapped = _response_point(data.get("location"))
+        meters = _response_int(data.get("distance_meters"), "distance_meters")
+        way = _response_int(data.get("osm_way_id", 0), "osm_way_id")
+        side = data.get("side_of_street", "")
+        if not isinstance(side, str):
+            raise UnavailableError("invalid snap response")
         return SnapResult(snapped, meters, way, side)
 
     def _probe(self, path: str) -> None:
@@ -658,7 +766,7 @@ class KenyaMapsClient:
             try:
                 if int(header_len) > MAX_RESPONSE_BYTES:
                     raise UnavailableError("maps response exceeds limits", status=status)
-            except ValueError:
+            except (ValueError, TypeError):
                 pass
         raw = stream.read(MAX_RESPONSE_BYTES + 1)
         if len(raw) > MAX_RESPONSE_BYTES:
@@ -667,26 +775,41 @@ class KenyaMapsClient:
 
     @staticmethod
     def _parse_route(data: Any, *, allow_alternates: bool = True) -> Route:
-        if not isinstance(data, dict) or not isinstance(data.get("legs"), list):
+        if not isinstance(data, dict) or not isinstance(data.get("legs"), list) or not data["legs"]:
             raise UnavailableError("invalid route response")
         legs = []
         for raw_leg in data["legs"]:
-            maneuvers = tuple(
-                Maneuver(
-                    distance_meters=int(m["distance_meters"]),
-                    duration_seconds=int(m["duration_seconds"]),
-                    instruction=str(m.get("instruction", "")),
-                    begin_shape_index=int(m["begin_shape_index"]),
-                    end_shape_index=int(m["end_shape_index"]),
+            if not isinstance(raw_leg, dict):
+                raise UnavailableError("invalid route response")
+            raw_maneuvers = raw_leg.get("maneuvers", [])
+            if not isinstance(raw_maneuvers, list):
+                raise UnavailableError("invalid route response")
+            maneuvers = []
+            for m in raw_maneuvers:
+                if not isinstance(m, dict):
+                    raise UnavailableError("invalid route response")
+                begin = m.get("begin_shape_index")
+                end = m.get("end_shape_index")
+                if type(begin) is not int or type(end) is not int or begin < 0 or end < begin:
+                    raise UnavailableError("invalid route response")
+                maneuvers.append(
+                    Maneuver(
+                        distance_meters=_response_int(m.get("distance_meters"), "distance_meters"),
+                        duration_seconds=_response_int(m.get("duration_seconds"), "duration_seconds"),
+                        instruction=_response_str(m.get("instruction", ""), "instruction"),
+                        begin_shape_index=begin,
+                        end_shape_index=end,
+                    )
                 )
-                for m in raw_leg.get("maneuvers", [])
-            )
+            shape = raw_leg.get("shape")
+            if not isinstance(shape, str) or shape == "":
+                raise UnavailableError("invalid route response")
             legs.append(
                 Leg(
-                    distance_meters=int(raw_leg["distance_meters"]),
-                    duration_seconds=int(raw_leg["duration_seconds"]),
-                    shape=str(raw_leg["shape"]),
-                    maneuvers=maneuvers,
+                    distance_meters=_response_int(raw_leg.get("distance_meters"), "distance_meters"),
+                    duration_seconds=_response_int(raw_leg.get("duration_seconds"), "duration_seconds"),
+                    shape=shape,
+                    maneuvers=tuple(maneuvers),
                 )
             )
         alternates = data.get("alternates", [])
@@ -696,29 +819,29 @@ class KenyaMapsClient:
             raise UnavailableError("invalid route alternatives response")
         return Route(
             alternates=tuple(KenyaMapsClient._parse_route(item, allow_alternates=False) for item in alternates),
-            distance_meters=int(data["distance_meters"]),
-            duration_seconds=int(data["duration_seconds"]),
+            distance_meters=_response_int(data.get("distance_meters"), "distance_meters"),
+            duration_seconds=_response_int(data.get("duration_seconds"), "duration_seconds"),
             legs=tuple(legs),
         )
 
     @staticmethod
     def _parse_place(data: Any) -> Place:
-        if not isinstance(data, dict) or not isinstance(data.get("location"), dict):
+        if not isinstance(data, dict):
             raise UnavailableError("invalid place response")
-        loc = data["location"]
+        distance = data.get("distance_meters")
         return Place(
-            location=Point(lat=float(loc["lat"]), lon=float(loc["lon"])),
-            name=str(data.get("name", "")),
-            street=str(data.get("street", "")),
-            house_number=str(data.get("house_number", "")),
-            locality=str(data.get("locality", "")),
-            county=str(data.get("county", "")),
-            region=str(data.get("region", "")),
-            postcode=str(data.get("postcode", "")),
-            country_code=str(data.get("country_code", "")),
-            osm_type=str(data.get("osm_type", "")),
-            osm_id=int(data.get("osm_id", 0)),
-            osm_key=str(data.get("osm_key", "")),
-            osm_value=str(data.get("osm_value", "")),
-            distance_meters=int(data["distance_meters"]) if data.get("distance_meters") is not None else None,
+            location=_response_point(data.get("location")),
+            name=_response_str(data.get("name", ""), "name"),
+            street=_response_str(data.get("street", ""), "street"),
+            house_number=_response_str(data.get("house_number", ""), "house_number"),
+            locality=_response_str(data.get("locality", ""), "locality"),
+            county=_response_str(data.get("county", ""), "county"),
+            region=_response_str(data.get("region", ""), "region"),
+            postcode=_response_str(data.get("postcode", ""), "postcode"),
+            country_code=_response_str(data.get("country_code", ""), "country_code"),
+            osm_type=_response_str(data.get("osm_type", ""), "osm_type"),
+            osm_id=_response_int(data.get("osm_id", 0), "osm_id"),
+            osm_key=_response_str(data.get("osm_key", ""), "osm_key"),
+            osm_value=_response_str(data.get("osm_value", ""), "osm_value"),
+            distance_meters=_response_int(distance, "distance_meters") if distance is not None else None,
         )

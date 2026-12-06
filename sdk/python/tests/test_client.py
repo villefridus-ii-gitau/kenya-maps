@@ -188,7 +188,8 @@ class KenyaMapsPythonSDKTest(unittest.TestCase):
         point = Point(-1.28, 36.81)
         points = [point, Point(-1.31, 36.83)]
         known = {"location": point.to_dict(), "name": "Nairobi", "osm_key": "place"}
-        route = {"distance_meters": 500, "duration_seconds": 80, "legs": []}
+        route = {"distance_meters": 500, "duration_seconds": 80,
+                 "legs": [{"distance_meters": 500, "duration_seconds": 80, "shape": "abc"}]}
         with patch.object(client, "_call", side_effect=[
             {**route, "alternates": [route]},
             [known],
@@ -214,6 +215,75 @@ class KenyaMapsPythonSDKTest(unittest.TestCase):
             with self.assertRaises(InvalidInputError):
                 client.snap(point, max_distance_meters=1001)
             self.assertEqual(wire.call_count, 4)
+
+    def test_wrong_types_raise_invalid_input_not_type_errors(self) -> None:
+        point = Point(-1.28, 36.81)
+        with self.assertRaises(InvalidInputError):
+            KenyaMapsClient("https://x.example.org", None)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            KenyaMapsClient("https://x.example.org", TOKEN, timeout=True)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            KenyaMapsClient("https://x.example.org", TOKEN, timeout="2")  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            KenyaMapsClient(b"https://x.example.org", TOKEN)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            KenyaMapsClient("https://x.example.org", TOKEN, allow_private_http="false")  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            decode_polyline6(123)  # type: ignore[arg-type]
+        self.assertEqual(validate_endpoint("http://localhost.:8086", allow_private_http=True), "http://localhost.:8086")
+
+        client = KenyaMapsClient(self.base_url, TOKEN)
+        with self.assertRaises(InvalidInputError):
+            client.route(None)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.route("abc")  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.route(point)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.route([point, point], profile=["auto"])  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.route([point, point], include_directions="yes")  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.search(None)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.search(123)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.search("ab", lang=123)  # type: ignore[arg-type]
+        with self.assertRaises(InvalidInputError):
+            client.geocode(locality="Nairobi", layers=None if False else "city")  # type: ignore[arg-type]
+
+        # Mapping points are accepted as a convenience and validated.
+        with patch.object(client, "_call", return_value={
+            "distance_meters": 1, "duration_seconds": 2,
+            "legs": [{"distance_meters": 1, "duration_seconds": 2, "shape": "x"}],
+        }) as wire:
+            client.route([{"lat": -1.28, "lon": 36.81}, {"lat": -1.31, "lon": 36.83}])  # type: ignore[list-item]
+            self.assertEqual(wire.call_args.args[1], {
+                "waypoints": [{"lat": -1.28, "lon": 36.81}, {"lat": -1.31, "lon": 36.83}],
+            })
+        # layers=None means "no layers", matching the other optional arguments.
+        with patch.object(client, "_call", return_value=[]) as wire:
+            self.assertEqual(client.geocode(locality="Nairobi", layers=None), [])  # type: ignore[arg-type]
+            self.assertNotIn("layers", wire.call_args.args[1])
+
+    def test_malformed_responses_raise_unavailable(self) -> None:
+        bad_routes = [
+            {"legs": [{"shape": "x"}]},  # missing distance/duration keys
+            {"distance_meters": "5", "duration_seconds": True,  # strings/bools are not ints
+             "legs": [{"distance_meters": 1, "duration_seconds": 2, "shape": "x"}]},
+            {"distance_meters": 1, "duration_seconds": 2, "legs": []},
+            {"distance_meters": 1, "duration_seconds": 2,
+             "legs": [{"distance_meters": 1, "duration_seconds": 2, "shape": 3}]},
+        ]
+        for bad in bad_routes:
+            with self.assertRaises(UnavailableError):
+                KenyaMapsClient._parse_route(bad)
+        with self.assertRaises(UnavailableError):
+            KenyaMapsClient._parse_place({"location": {"lat": float("nan"), "lon": 36}, "name": "x"})
+        with self.assertRaises(UnavailableError):
+            KenyaMapsClient._parse_place({"location": {"lat": "-1", "lon": 36}, "name": "x"})
+        with self.assertRaises(UnavailableError):
+            KenyaMapsClient._parse_place({"location": {"lat": -1, "lon": 36}, "name": ["x"]})
 
 
 if __name__ == "__main__":

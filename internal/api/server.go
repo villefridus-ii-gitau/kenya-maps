@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -188,15 +190,64 @@ func NewWithOptions(opts Options) (http.Handler, error) {
 			}
 		}()
 
+		// Tolerate trailing slashes (/v1/route/) instead of a bare 404, and
+		// answer unknown paths / wrong methods with the JSON problem shape
+		// clients already understand instead of ServeMux's plain text.
+		if r.URL.Path != "/" {
+			if trimmed := strings.TrimRight(r.URL.Path, "/"); trimmed != "" {
+				r.URL.Path = trimmed
+			}
+		}
+		if allowed, known := routeMethods[r.URL.Path]; known {
+			if !allowed[r.Method] {
+				w.Header().Set("Allow", allowHeader(allowed))
+				problem(rec, http.StatusMethodNotAllowed, "method_not_allowed")
+				return
+			}
+		} else {
+			problem(rec, http.StatusNotFound, "not_found")
+			return
+		}
 		mux.ServeHTTP(rec, r)
 	}), nil
 }
 
+var routeMethods = map[string]map[string]bool{
+	"/healthz":           {http.MethodGet: true, http.MethodHead: true},
+	"/readyz":            {http.MethodGet: true, http.MethodHead: true},
+	"/v1/route":          {http.MethodPost: true},
+	"/v1/matrix":         {http.MethodPost: true},
+	"/v1/match":          {http.MethodPost: true},
+	"/v1/search":         {http.MethodPost: true},
+	"/v1/reverse":        {http.MethodPost: true},
+	"/v1/geocode":        {http.MethodPost: true},
+	"/v1/reverse-search": {http.MethodPost: true},
+	"/v1/snap":           {http.MethodPost: true},
+}
+
+func allowHeader(allowed map[string]bool) string {
+	methods := make([]string, 0, len(allowed))
+	for method := range allowed {
+		methods = append(methods, method)
+	}
+	// Deterministic order: GET, HEAD, POST is the only multi-method case.
+	order := map[string]int{http.MethodGet: 0, http.MethodHead: 1, http.MethodPost: 2}
+	for i := 1; i < len(methods); i++ {
+		for j := i; j > 0 && order[methods[j]] < order[methods[j-1]]; j-- {
+			methods[j], methods[j-1] = methods[j-1], methods[j]
+		}
+	}
+	return strings.Join(methods, ", ")
+}
+
 func authorizeBearer(header string, tokenHashes [][32]byte) bool {
-	if len(header) < 8 || !strings.EqualFold(header[:7], "Bearer ") {
+	// Accept any run of whitespace between the scheme and the token
+	// ("Bearer   token", "Bearer\ttoken") instead of only a single space.
+	fields := strings.Fields(header)
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
 		return false
 	}
-	candidate := sha256.Sum256([]byte(header[7:]))
+	candidate := sha256.Sum256([]byte(fields[1]))
 	matched := 0
 	// Compare against every configured token without short-circuiting so timing
 	// does not reveal which rotation slot matched.
@@ -220,6 +271,17 @@ type readyProbe struct {
 
 func newReadyProbe(check func(context.Context) bool, ttl time.Duration) *readyProbe {
 	return &readyProbe{check: check, ttl: ttl}
+}
+
+// callReady contains a panicking backend: readiness runs in its own
+// goroutine, where an unrecovered panic would terminate the whole process.
+func callReady(check func(context.Context) bool, ctx context.Context) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	return check(ctx)
 }
 
 func (p *readyProbe) Check(ctx context.Context) bool {
@@ -247,7 +309,7 @@ func (p *readyProbe) Check(ctx context.Context) bool {
 
 	go func() {
 		probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		ok := p.check(probeCtx)
+		ok := callReady(p.check, probeCtx)
 		cancel()
 
 		p.mu.Lock()
@@ -335,7 +397,18 @@ func endpoint[In validRequest, Out any](run func(context.Context, In) (Out, erro
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
-		decoder := json.NewDecoder(r.Body)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			decodeProblem(w, err)
+			return
+		}
+		if hasDuplicateJSONKeys(raw) {
+			// Ambiguous input such as {"query":"a","query":"b"}: encoding/json
+			// would silently keep the last value, hiding the caller's mistake.
+			problem(w, http.StatusBadRequest, "invalid_json")
+			return
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		var input In
 		if err := decoder.Decode(&input); err != nil {
@@ -364,7 +437,79 @@ func endpoint[In validRequest, Out any](run func(context.Context, In) (Out, erro
 			}
 			return
 		}
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, http.StatusOK, nonNilSlice(result))
+	}
+}
+
+// nonNilSlice rewrites a nil slice result to an empty slice so list
+// endpoints honor their "[]" (never null) contract even when a backend
+// implementation returns (nil, nil).
+func nonNilSlice(result any) any {
+	if result == nil {
+		return result
+	}
+	v := reflect.ValueOf(result)
+	if v.Kind() == reflect.Slice && v.IsNil() {
+		return reflect.MakeSlice(v.Type(), 0, 0).Interface()
+	}
+	return result
+}
+
+var errDuplicateKeys = errors.New("duplicate JSON keys")
+
+func hasDuplicateJSONKeys(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return errors.Is(scanJSONValue(decoder, 0), errDuplicateKeys)
+}
+
+func scanJSONValue(decoder *json.Decoder, depth int) error {
+	if depth > 64 {
+		return errDuplicateKeys
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		keys := make(map[string]struct{})
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return errors.New("unexpected JSON token")
+			}
+			// encoding/json matches fields case-insensitively, so
+			// {"query": ..., "Query": ...} is ambiguous too.
+			lower := strings.ToLower(key)
+			if _, dup := keys[lower]; dup {
+				return errDuplicateKeys
+			}
+			keys[lower] = struct{}{}
+			if err := scanJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := decoder.Token() // consume '}'
+		return err
+	case '[':
+		for decoder.More() {
+			if err := scanJSONValue(decoder, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := decoder.Token() // consume ']'
+		return err
+	default:
+		return errors.New("unexpected JSON delimiter")
 	}
 }
 

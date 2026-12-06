@@ -153,6 +153,7 @@ export type MapsErrorCode =
   | 'no_result'
   | 'busy'
   | 'not_configured'
+  | 'aborted'
   | 'unavailable';
 
 export class KenyaMapsError extends Error {
@@ -180,14 +181,89 @@ const PLACE_LAYERS: ReadonlySet<string> = new Set([
 ]);
 
 function validateIntegerLimit(value: number | undefined, max: number, field: string): void {
-  if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > max)) {
+  // null is treated like undefined for optional fields: JS callers routinely
+  // pass a nullable variable straight through.
+  if (value != null && (!Number.isInteger(value) || value < 0 || value > max)) {
     throw new KenyaMapsError('invalid_input', `${field} must be an integer from 0 to ${max}`);
+  }
+}
+
+function requireRequestObject(value: unknown, name: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new KenyaMapsError('invalid_input', `${name} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function pointPayload(point: Point): Point {
+  validatePoint(point);
+  return { lat: point.lat, lon: point.lon };
+}
+
+function bboxPayload(bbox: BoundingBox): BoundingBox {
+  validateBoundingBox(bbox);
+  return { min_lon: bbox.min_lon, min_lat: bbox.min_lat, max_lon: bbox.max_lon, max_lat: bbox.max_lat };
+}
+
+function optionalBoolean(value: unknown, field: string): boolean | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== 'boolean') {
+    throw new KenyaMapsError('invalid_input', `${field} must be a boolean`);
+  }
+  return value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function invalidResponse(): KenyaMapsError {
+  return new KenyaMapsError('unavailable', 'invalid maps response payload');
+}
+
+function assertValidPayload(method: string, parsed: unknown): void {
+  const nonNegative = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  switch (method) {
+    case 'route':
+    case 'match': {
+      if (!isRecord(parsed) || !nonNegative(parsed.distance_meters) || !nonNegative(parsed.duration_seconds) ||
+          !Array.isArray(parsed.legs) || parsed.legs.length === 0) {
+        throw invalidResponse();
+      }
+      for (const leg of parsed.legs as unknown[]) {
+        if (!isRecord(leg) || typeof leg.shape !== 'string' || leg.shape === '' ||
+            !nonNegative(leg.distance_meters) || !nonNegative(leg.duration_seconds)) {
+          throw invalidResponse();
+        }
+      }
+      return;
+    }
+    case 'matrix':
+      if (!isRecord(parsed) || !Array.isArray(parsed.rows)) throw invalidResponse();
+      return;
+    case 'search':
+    case 'geocode':
+    case 'reverse-search':
+      if (!Array.isArray(parsed)) throw invalidResponse();
+      return;
+    case 'reverse':
+    case 'snap': {
+      if (!isRecord(parsed) || !isRecord(parsed.location)) throw invalidResponse();
+      try {
+        validatePoint(parsed.location as unknown as Point);
+      } catch {
+        throw invalidResponse();
+      }
+      return;
+    }
+    default:
+      return;
   }
 }
 
 function validateGeocodeOptions(request: { lang?: string; limit?: number; layers?: PlaceLayer[] }): void {
   validateIntegerLimit(request.limit, MAX_PLACES, 'limit');
-  if (request.lang && !/^[a-z]{2}$/.test(request.lang)) {
+  if (request.lang != null && (typeof request.lang !== 'string' || !/^[a-z]{2}$/.test(request.lang))) {
     throw new KenyaMapsError('invalid_input', 'lang must be a 2-letter lowercase ISO code');
   }
   const layers = request.layers;
@@ -235,7 +311,7 @@ function parseIPv4(bare: string): [number, number, number, number] | undefined {
 }
 
 function isLoopbackHost(host: string): boolean {
-  const bare = (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host).toLowerCase();
+  const bare = (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host).toLowerCase().replace(/\.$/, '');
   if (bare === 'localhost' || bare.endsWith('.localhost') || bare === '::1') return true;
   const ipv4 = parseIPv4(bare);
   return ipv4 !== undefined && ipv4[0] === 127;
@@ -265,8 +341,8 @@ function isPrivateOrInternalHost(host: string): boolean {
 }
 
 export function validateEndpoint(raw: string, allowPrivateHttp = false): URL {
-  if (!raw || raw.trim() !== raw || isControlChar(raw) || raw.includes('#')) {
-    throw new KenyaMapsError('invalid_input', 'invalid maps endpoint');
+  if (typeof raw !== 'string' || !raw || raw.trim() !== raw || isControlChar(raw) || raw.includes('#')) {
+    throw new KenyaMapsError('invalid_input', 'invalid maps endpoint: include a scheme such as https://maps.example.org');
   }
   let u: URL;
   try {
@@ -310,13 +386,13 @@ export function validateMapStyleURL(raw?: string): URL | undefined {
 }
 
 export function validateToken(token: string): void {
-  if (token.length < MIN_TOKEN_LENGTH || token.length > MAX_TOKEN_LENGTH) {
-    throw new KenyaMapsError('invalid_input', 'maps token must contain 32 to 256 printable non-space ASCII characters');
+  if (typeof token !== 'string' || token.length < MIN_TOKEN_LENGTH || token.length > MAX_TOKEN_LENGTH) {
+    throw new KenyaMapsError('invalid_input', 'maps token must contain 32 to 256 printable non-space ASCII characters (trim surrounding whitespace and newlines)');
   }
   for (let i = 0; i < token.length; i++) {
     const c = token.charCodeAt(i);
     if (c < 0x21 || c > 0x7e) {
-      throw new KenyaMapsError('invalid_input', 'maps token must contain 32 to 256 printable non-space ASCII characters');
+      throw new KenyaMapsError('invalid_input', 'maps token must contain 32 to 256 printable non-space ASCII characters (trim surrounding whitespace and newlines)');
     }
   }
 }
@@ -356,8 +432,8 @@ export function validateBoundingBox(bbox: BoundingBox): void {
 }
 
 function validateProfile(profile?: Profile): void {
-  if (profile !== undefined && !VALID_PROFILES.has(profile)) {
-    throw new KenyaMapsError('invalid_input', 'unsupported routing profile');
+  if (profile != null && !VALID_PROFILES.has(profile)) {
+    throw new KenyaMapsError('invalid_input', `unsupported routing profile (valid profiles: ${[...VALID_PROFILES].join(', ')})`);
   }
 }
 
@@ -374,7 +450,7 @@ export function haversineMeters(a: Point, b: Point): number {
 }
 
 export function decodePolyline6(encoded: string): Point[] {
-  if (!encoded) {
+  if (typeof encoded !== 'string' || encoded === '') {
     throw new KenyaMapsError('invalid_input', 'empty polyline');
   }
   const points: Point[] = [];
@@ -444,16 +520,26 @@ export class KenyaMapsClient {
   private readonly fetchImpl: typeof fetch;
 
   constructor(config: ClientConfig) {
-    const endpoint = validateEndpoint(config.baseUrl, config.allowPrivateHttp ?? false);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw new KenyaMapsError('invalid_input', 'client config must be an object with baseUrl and token');
+    }
+    const endpoint = validateEndpoint(config.baseUrl, Boolean(config.allowPrivateHttp));
     validateToken(config.token);
     const timeoutMs = config.timeoutMs ?? 2000;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 30_000) {
       throw new KenyaMapsError('invalid_input', 'maps timeout must be 1 to 30000 ms');
     }
+    const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+    if (typeof fetchImpl !== 'function') {
+      throw new KenyaMapsError('invalid_input', 'fetchImpl must be a function (or run where global fetch is available)');
+    }
+    if (config.allowPrivateHttp != null && typeof config.allowPrivateHttp !== 'boolean') {
+      throw new KenyaMapsError('invalid_input', 'allowPrivateHttp must be a boolean');
+    }
     this.baseUrl = endpoint.href.replace(/\/+$/, '');
     this.token = config.token;
     this.timeoutMs = timeoutMs;
-    this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = fetchImpl;
   }
 
   async health(signal?: AbortSignal): Promise<void> {
@@ -465,20 +551,29 @@ export class KenyaMapsClient {
   }
 
   async route(request: RouteRequest, signal?: AbortSignal): Promise<Route> {
+    requireRequestObject(request, 'route request');
     if (!Array.isArray(request.waypoints) || request.waypoints.length < 2 || request.waypoints.length > MAX_WAYPOINTS) {
       throw new KenyaMapsError('invalid_input', `expected 2 to ${MAX_WAYPOINTS} waypoints`);
     }
-    request.waypoints.forEach(validatePoint);
+    const waypoints = request.waypoints.map(pointPayload);
     validateProfile(request.profile);
+    const includeDirections = optionalBoolean(request.include_directions, 'include_directions');
+    const departNow = optionalBoolean(request.depart_now, 'depart_now');
     const alternates = request.alternates ?? 0;
     if (!Number.isInteger(alternates) || alternates < 0 || alternates > MAX_ROUTE_ALTERNATES ||
-        (alternates > 0 && (request.waypoints.length !== 2 || request.depart_now))) {
+        (alternates > 0 && (waypoints.length !== 2 || departNow))) {
       throw new KenyaMapsError('invalid_input', 'alternatives require two waypoints, static costing and a count from 0 to 2');
     }
-    return this.call<Route>('route', request, signal);
+    const payload: Record<string, unknown> = { waypoints };
+    if (request.profile != null) payload.profile = request.profile;
+    if (includeDirections) payload.include_directions = true;
+    if (departNow) payload.depart_now = true;
+    if (alternates) payload.alternates = alternates;
+    return this.call<Route>('route', payload, signal);
   }
 
   async matrix(request: MatrixRequest, signal?: AbortSignal): Promise<Matrix> {
+    requireRequestObject(request, 'matrix request');
     if (
       !Array.isArray(request.sources) ||
       !Array.isArray(request.targets) ||
@@ -488,23 +583,32 @@ export class KenyaMapsClient {
     ) {
       throw new KenyaMapsError('invalid_input', `matrix must contain 1 to ${MAX_MATRIX_PAIRS} source-target pairs`);
     }
-    request.sources.forEach(validatePoint);
-    request.targets.forEach(validatePoint);
     validateProfile(request.profile);
-    return this.call<Matrix>('matrix', request, signal);
+    const payload: Record<string, unknown> = {
+      sources: request.sources.map(pointPayload),
+      targets: request.targets.map(pointPayload),
+    };
+    if (request.profile != null) payload.profile = request.profile;
+    return this.call<Matrix>('matrix', payload, signal);
   }
 
   async match(request: MatchRequest, signal?: AbortSignal): Promise<Route> {
+    requireRequestObject(request, 'match request');
     if (!Array.isArray(request.trace) || request.trace.length < 2 || request.trace.length > MAX_TRACE_POINTS) {
       throw new KenyaMapsError('invalid_input', `expected 2 to ${MAX_TRACE_POINTS} trace points`);
     }
-    request.trace.forEach(validatePoint);
     validateProfile(request.profile);
-    return this.call<Route>('match', request, signal);
+    const payload: Record<string, unknown> = { trace: request.trace.map(pointPayload) };
+    if (request.profile != null) payload.profile = request.profile;
+    return this.call<Route>('match', payload, signal);
   }
 
   async search(request: SearchRequest, signal?: AbortSignal): Promise<Place[]> {
-    const raw = request.query ?? '';
+    requireRequestObject(request, 'search request');
+    if (typeof request.query !== 'string') {
+      throw new KenyaMapsError('invalid_input', 'query must be a string');
+    }
+    const raw = request.query;
     const rawBytes = new TextEncoder().encode(raw).length;
     const trimmed = raw.trim();
     const trimmedBytes = new TextEncoder().encode(trimmed).length;
@@ -516,54 +620,99 @@ export class KenyaMapsClient {
     ) {
       throw new KenyaMapsError('invalid_input', 'invalid search query');
     }
-    if (request.limit !== undefined && (!Number.isInteger(request.limit) || request.limit < 0 || request.limit > MAX_PLACES)) {
-      throw new KenyaMapsError('invalid_input', `limit must be 0 to ${MAX_PLACES}`);
-    }
-    if (request.lang !== undefined && !/^[a-z]{2}$/.test(request.lang)) {
+    validateIntegerLimit(request.limit, MAX_PLACES, 'limit');
+    if (request.lang != null && (typeof request.lang !== 'string' || !/^[a-z]{2}$/.test(request.lang))) {
       throw new KenyaMapsError('invalid_input', 'lang must be a 2-letter lowercase ISO code');
     }
-    if (request.near !== undefined) validatePoint(request.near);
-    if (request.bbox !== undefined) validateBoundingBox(request.bbox);
-    return this.call<Place[]>('search', request, signal);
+    const payload: Record<string, unknown> = { query: raw };
+    if (request.near != null) payload.near = pointPayload(request.near);
+    if (request.bbox != null) payload.bbox = bboxPayload(request.bbox);
+    if (request.lang != null) payload.lang = request.lang;
+    if (request.limit != null) payload.limit = request.limit;
+    return this.call<Place[]>('search', payload, signal);
   }
 
   async reverse(location: Point, signal?: AbortSignal): Promise<Place> {
-    validatePoint(location);
-    return this.call<Place>('reverse', location, signal);
+    return this.call<Place>('reverse', pointPayload(location), signal);
   }
 
   async geocode(request: GeocodeRequest, signal?: AbortSignal): Promise<Place[]> {
-    const components = [request.region, request.county, request.locality, request.postcode,
-      request.district, request.house_number, request.street];
+    requireRequestObject(request, 'geocode request');
+    const componentKeys = ['region', 'county', 'locality', 'postcode', 'district', 'house_number', 'street'] as const;
+    const components = componentKeys.map((k) => request[k]);
     if (!components.some((x) => typeof x === 'string' && x.trim()) ||
-        components.some((x) => x !== undefined && (typeof x !== 'string' ||
+        components.some((x) => x != null && (typeof x !== 'string' ||
           new TextEncoder().encode(x).length > 128 || /[\u0000-\u001f\u007f-\u009f]/.test(x))) ||
-        (request.country_code !== undefined && request.country_code !== '' && !/^[a-z]{2}$/i.test(request.country_code))) {
+        (typeof request.country_code === 'string' && request.country_code !== '' && !/^[a-z]{2}$/i.test(request.country_code)) ||
+        (request.country_code != null && typeof request.country_code !== 'string')) {
       throw new KenyaMapsError('invalid_input', 'invalid address components');
     }
     validateGeocodeOptions(request);
-    if (request.near !== undefined) validatePoint(request.near);
-    if (request.bbox !== undefined) validateBoundingBox(request.bbox);
-    return this.call<Place[]>('geocode', request, signal);
+    const payload: Record<string, unknown> = {};
+    if (typeof request.country_code === 'string' && request.country_code !== '') payload.country_code = request.country_code;
+    for (const key of componentKeys) {
+      const value = request[key];
+      if (typeof value === 'string' && value !== '') payload[key] = value;
+    }
+    if (request.near != null) payload.near = pointPayload(request.near);
+    if (request.bbox != null) payload.bbox = bboxPayload(request.bbox);
+    if (request.lang != null) payload.lang = request.lang;
+    if (request.limit != null) payload.limit = request.limit;
+    if (request.layers != null) payload.layers = [...request.layers];
+    return this.call<Place[]>('geocode', payload, signal);
   }
 
   async reverseSearch(request: ReverseSearchRequest, signal?: AbortSignal): Promise<Place[]> {
-    validatePoint(request.location);
+    requireRequestObject(request, 'reverse-search request');
     validateGeocodeOptions(request);
     validateIntegerLimit(request.radius_meters, 50_000, 'radius_meters');
-    return this.call<Place[]>('reverse-search', request, signal);
+    const payload: Record<string, unknown> = { location: pointPayload(request.location) };
+    if (request.radius_meters != null) payload.radius_meters = request.radius_meters;
+    if (request.lang != null) payload.lang = request.lang;
+    if (request.limit != null) payload.limit = request.limit;
+    if (request.layers != null) payload.layers = [...request.layers];
+    return this.call<Place[]>('reverse-search', payload, signal);
   }
 
   async snap(request: SnapRequest, signal?: AbortSignal): Promise<SnapResult> {
-    validatePoint(request.location);
+    requireRequestObject(request, 'snap request');
     validateProfile(request.profile);
     validateIntegerLimit(request.max_distance_meters, 1000, 'max_distance_meters');
-    return this.call<SnapResult>('snap', request, signal);
+    const payload: Record<string, unknown> = { location: pointPayload(request.location) };
+    if (request.profile != null) payload.profile = request.profile;
+    if (request.max_distance_meters != null) payload.max_distance_meters = request.max_distance_meters;
+    return this.call<SnapResult>('snap', payload, signal);
   }
 
   private mergedSignal(signal?: AbortSignal): AbortSignal {
-    const timeout = AbortSignal.timeout(this.timeoutMs);
-    return signal ? AbortSignal.any([signal, timeout]) : timeout;
+    if (signal != null && !(signal instanceof AbortSignal)) {
+      throw new KenyaMapsError('invalid_input', 'signal must be an AbortSignal');
+    }
+    let timeout: AbortSignal;
+    if (typeof AbortSignal.timeout === 'function') {
+      timeout = AbortSignal.timeout(this.timeoutMs);
+    } else {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      (timer as { unref?: () => void }).unref?.();
+      timeout = controller.signal;
+    }
+    if (!signal) return timeout;
+    if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeout]);
+    const controller = new AbortController();
+    const abort = (): void => controller.abort();
+    if (signal.aborted || timeout.aborted) controller.abort();
+    else {
+      signal.addEventListener('abort', abort, { once: true });
+      timeout.addEventListener('abort', abort, { once: true });
+    }
+    return controller.signal;
+  }
+
+  private transportError(err: unknown, signal?: AbortSignal): KenyaMapsError {
+    if (err instanceof KenyaMapsError) return err;
+    if (signal?.aborted) return new KenyaMapsError('aborted', 'maps request aborted');
+    return new KenyaMapsError('unavailable', 'maps transport failed');
   }
 
   private async probe(path: string, signal?: AbortSignal): Promise<void> {
@@ -574,8 +723,8 @@ export class KenyaMapsClient {
         redirect: 'manual',
         signal: this.mergedSignal(signal),
       });
-    } catch {
-      throw new KenyaMapsError('unavailable', 'maps transport failed');
+    } catch (err) {
+      throw this.transportError(err, signal);
     }
     await resp.body?.cancel().catch(() => undefined);
     if (resp.status !== 204) {
@@ -597,8 +746,8 @@ export class KenyaMapsClient {
         body: JSON.stringify(payload),
         signal: this.mergedSignal(signal),
       });
-    } catch {
-      throw new KenyaMapsError('unavailable', 'maps transport failed');
+    } catch (err) {
+      throw this.transportError(err, signal);
     }
 
     if (resp.status >= 300 && resp.status < 400) {
@@ -607,13 +756,21 @@ export class KenyaMapsClient {
     }
     const raw = await readBoundedText(resp);
     if (resp.status === 200) {
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(raw) as T | null;
-        if (parsed !== null && parsed !== undefined) return parsed;
+        parsed = JSON.parse(raw) as unknown;
       } catch {
-        // fall through to unavailable
+        throw new KenyaMapsError('unavailable', 'invalid maps response payload', resp.status);
       }
-      throw new KenyaMapsError('unavailable', 'invalid maps response payload', resp.status);
+      if (parsed === null || parsed === undefined) {
+        throw new KenyaMapsError('unavailable', 'invalid maps response payload', resp.status);
+      }
+      try {
+        assertValidPayload(method, parsed);
+      } catch {
+        throw new KenyaMapsError('unavailable', 'invalid maps response payload', resp.status);
+      }
+      return parsed as T;
     }
     switch (resp.status) {
       case 400:

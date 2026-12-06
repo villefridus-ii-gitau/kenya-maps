@@ -9,6 +9,7 @@ import {
   haversineMeters,
   validateEndpoint,
   validateMapStyleURL,
+  validateToken,
 } from './index.ts';
 
 const TOKEN = 'ts-sdk-test-token-0123456789abcdefghijklmnopqrstuvwxyz';
@@ -192,4 +193,81 @@ test('ride-hailing methods send their versioned wire requests', async () => {
   await assert.rejects(() => client.reverseSearch({ location: point, layers: ['city', 'city'] }), KenyaMapsError);
   await assert.rejects(() => client.snap({ location: point, max_distance_meters: 1001 }), KenyaMapsError);
   assert.equal(calls.length, 4);
+});
+
+test('wrongly-typed and null inputs raise KenyaMapsError, never TypeError', async () => {
+  const isInvalidInput = (err: unknown): boolean =>
+    err instanceof KenyaMapsError && err.code === 'invalid_input';
+
+  for (const bad of [undefined, null, 42, []]) {
+    assert.throws(() => validateToken(bad as never), isInvalidInput);
+    assert.throws(() => decodePolyline6(bad as never), isInvalidInput);
+    assert.throws(() => validateEndpoint(bad as never), isInvalidInput);
+  }
+  assert.throws(() => new KenyaMapsClient(null as never), isInvalidInput);
+  assert.throws(() => new KenyaMapsClient({ baseUrl: 'https://x.example.org' } as never), isInvalidInput);
+  assert.throws(() => new KenyaMapsClient({ baseUrl: 42, token: TOKEN } as never), isInvalidInput);
+  assert.throws(() => new KenyaMapsClient({ baseUrl: 'https://x.example.org', token: 123 } as never), isInvalidInput);
+  assert.throws(
+    () => new KenyaMapsClient({ baseUrl: 'https://x.example.org', token: TOKEN, fetchImpl: 42 } as never),
+    isInvalidInput,
+  );
+  // Trailing-dot loopback hosts are still loopback.
+  assert.equal(validateEndpoint('http://localhost.:8086').hostname, 'localhost.');
+
+  const bodies: unknown[] = [];
+  const client = new KenyaMapsClient({
+    baseUrl: 'https://maps.example.org',
+    token: TOKEN,
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        distance_meters: 10, duration_seconds: 5,
+        legs: [{ distance_meters: 10, duration_seconds: 5, shape: 'abc' }],
+      });
+    },
+  });
+
+  await assert.rejects(() => client.route(null as never), isInvalidInput);
+  await assert.rejects(() => client.search({ query: 123 } as never), isInvalidInput);
+  await assert.rejects(() => client.search(null as never), isInvalidInput);
+  await assert.rejects(() => client.geocode(null as never), isInvalidInput);
+  await assert.rejects(() => client.snap(null as never), isInvalidInput);
+  await assert.rejects(() => client.reverseSearch({} as never), isInvalidInput);
+  await assert.rejects(
+    () => client.route({ waypoints: [{ lat: -1, lon: 36 }, { lat: -2, lon: 37 }], include_directions: 'yes' } as never),
+    isInvalidInput,
+  );
+  await assert.rejects(() => client.health({ aborted: false } as never), isInvalidInput);
+  assert.equal(bodies.length, 0);
+
+  // Extra point fields are stripped and null optionals are treated as absent
+  // instead of poisoning the wire payload (the server rejects unknown fields).
+  await client.route({
+    waypoints: [{ lat: -1, lon: 36, label: 'home' } as never, { lat: -2, lon: 37 }],
+    profile: null as never,
+  });
+  assert.deepEqual(bodies[0], { waypoints: [{ lat: -1, lon: 36 }, { lat: -2, lon: 37 }] });
+
+  // A caller-aborted signal is distinguishable from a transport failure.
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () => client.health(controller.signal),
+    (err: unknown) => err instanceof KenyaMapsError && err.code === 'aborted',
+  );
+});
+
+test('malformed success payloads fail closed as unavailable', async () => {
+  const point = { lat: -1.28, lon: 36.81 };
+  const client = new KenyaMapsClient({
+    baseUrl: 'https://maps.example.org',
+    token: TOKEN,
+    fetchImpl: async () => Response.json({}),
+  });
+  const isUnavailable = (err: unknown): boolean =>
+    err instanceof KenyaMapsError && err.code === 'unavailable';
+  await assert.rejects(() => client.route({ waypoints: [point, point] }), isUnavailable);
+  await assert.rejects(() => client.search({ query: 'Nairobi' }), isUnavailable);
+  await assert.rejects(() => client.reverse(point), isUnavailable);
 });

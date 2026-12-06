@@ -540,12 +540,31 @@ export function decodePolyline6(encoded: string): Point[] {
   return points;
 }
 
+async function cancelQuietly(body: unknown): Promise<void> {
+  try {
+    await (body as { cancel?: () => Promise<void> } | null)?.cancel?.();
+  } catch {
+    // Best-effort cancellation of a (possibly mocked) body.
+  }
+}
+
 async function readBoundedText(response: Response): Promise<string> {
-  const headerLen = response.headers.get('content-length');
-  if (headerLen !== null && Number(headerLen) > MAX_RESPONSE_BYTES) {
+  const headerLen = response.headers?.get?.('content-length');
+  if (headerLen != null && Number(headerLen) > MAX_RESPONSE_BYTES) {
     throw new KenyaMapsError('unavailable', 'maps response exceeds limits', response.status);
   }
-  if (!response.body) return '';
+  // Hand-written fetch mocks in user tests often return a minimal object
+  // ({status, text}) without a real ReadableStream body or Headers.
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    if (typeof response.text === 'function') {
+      const text = await response.text();
+      if (new TextEncoder().encode(text).length > MAX_RESPONSE_BYTES) {
+        throw new KenyaMapsError('unavailable', 'maps response exceeds limits', response.status);
+      }
+      return text;
+    }
+    return '';
+  }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -554,7 +573,7 @@ async function readBoundedText(response: Response): Promise<string> {
     if (done) break;
     total += value.byteLength;
     if (total > MAX_RESPONSE_BYTES) {
-      await reader.cancel().catch(() => undefined);
+      await cancelQuietly(reader);
       throw new KenyaMapsError('unavailable', 'maps response exceeds limits', response.status);
     }
     chunks.push(value);
@@ -786,7 +805,7 @@ export class KenyaMapsClient {
     } catch (err) {
       throw this.transportError(err, signal);
     }
-    await resp.body?.cancel().catch(() => undefined);
+    await cancelQuietly(resp.body);
     if (resp.status !== 204) {
       throw new KenyaMapsError('unavailable', `maps probe failed (HTTP ${resp.status})`, resp.status);
     }
@@ -811,7 +830,7 @@ export class KenyaMapsClient {
     }
 
     if (resp.status >= 300 && resp.status < 400) {
-      await resp.body?.cancel().catch(() => undefined);
+      await cancelQuietly(resp.body);
       throw new KenyaMapsError('unavailable', `maps redirect rejected (HTTP ${resp.status})`, resp.status);
     }
     const raw = await readBoundedText(resp);

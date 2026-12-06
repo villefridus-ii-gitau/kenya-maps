@@ -144,6 +144,15 @@ func TestRunHelpAndSuggestedCommands(t *testing.T) {
 			t.Fatalf("%s: expected usage text, got %q", arg, stdout.String())
 		}
 	}
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"check", "extra"}, func(string) string { return "" }, nil, &stdout, &stderr); err == nil ||
+		!strings.Contains(err.Error(), "takes no arguments") {
+		t.Fatalf("check with extra arg: got %v, want takes-no-arguments error", err)
+	}
+	if err := run([]string{"version", "extra"}, func(string) string { return "" }, nil, &stdout, &stderr); err == nil ||
+		!strings.Contains(err.Error(), "takes no arguments") {
+		t.Fatalf("version with extra arg: got %v, want takes-no-arguments error", err)
+	}
 	for typo, want := range map[string]string{"chek": "check", "verson": "version", "hlth": "health", "--hepl": "help"} {
 		var stdout, stderr bytes.Buffer
 		err := run([]string{typo}, func(string) string { return "" }, nil, &stdout, &stderr)

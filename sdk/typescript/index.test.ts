@@ -290,6 +290,28 @@ test('forgiving profile, language, layer, and country spellings are normalized',
   assert.deepEqual(bodies[1], { country_code: 'KE', locality: 'Nairobi', lang: 'sw', layers: ['city'] });
 });
 
+test('minimal hand-written fetch mocks do not crash the client', async () => {
+  const routeBody = JSON.stringify({
+    distance_meters: 10, duration_seconds: 5,
+    legs: [{ distance_meters: 10, duration_seconds: 5, shape: 'abc' }],
+  });
+  // No Headers, no ReadableStream body — the shape a quick Jest/Vitest mock returns.
+  const client = new KenyaMapsClient({
+    baseUrl: 'https://maps.example.org',
+    token: TOKEN,
+    fetchImpl: (async () => ({ status: 200, text: async () => routeBody })) as never,
+  });
+  const route = await client.route({ waypoints: [{ lat: -1, lon: 36 }, { lat: -2, lon: 37 }] });
+  assert.equal(route.distance_meters, 10);
+
+  const probeClient = new KenyaMapsClient({
+    baseUrl: 'https://maps.example.org',
+    token: TOKEN,
+    fetchImpl: (async () => ({ status: 204 })) as never,
+  });
+  await probeClient.health();
+});
+
 test('malformed success payloads fail closed as unavailable', async () => {
   const point = { lat: -1.28, lon: 36.81 };
   const client = new KenyaMapsClient({

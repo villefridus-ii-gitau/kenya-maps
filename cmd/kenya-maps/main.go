@@ -89,6 +89,10 @@ func run(args []string, getenv func(string) string, environ []string, stdout, st
 		return probeLocal(probeURL(host, port, path))
 	}
 	if len(args) != 0 {
+		switch args[0] {
+		case "check", "health", "version", "help", "--help", "-help", "-h", "--version", "-version":
+			return fmt.Errorf("command %q takes no arguments\n%s", args[0], strings.TrimSpace(usageText))
+		}
 		hint := ""
 		if suggestion := suggestionFor(strings.TrimLeft(args[0], "-"), []string{"check", "health", "help", "version"}, 2); suggestion != "" {
 			hint = fmt.Sprintf(" (did you mean %q?)", suggestion)

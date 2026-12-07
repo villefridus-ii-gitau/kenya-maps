@@ -28,10 +28,14 @@ a code or data release.
 - [ ] Does `Range: bytes=0-126` on `kenya.pmtiles` return `HTTP 206` with `gzip off`?
 
 ## Verification commands
-- [ ] `go mod verify && go mod tidy -diff && go vet ./... && go test -race -cover ./...`
+- [ ] `go mod verify && go mod tidy -diff && test -z "$(gofmt -l .)" && go vet ./... && go test -race -cover ./...`
+- [ ] `go test -run '^$' -bench . -benchtime 100x .` and a short fuzz pass, e.g. `go test -run '^$' -fuzz '^FuzzDecodePolyline6$' -fuzztime 30s .` (longer sessions run nightly in `stress.yml`)
 - [ ] `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...`
-- [ ] `node --test sdk/typescript/index.test.ts`
-- [ ] `PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v`
+- [ ] `node --test sdk/typescript/index.test.ts` and `npm pack --dry-run` in `sdk/typescript`
+- [ ] `PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v`, plus build/install the wheel (`python3 -m build sdk/python`) as a smoke test
 - [ ] Cross-builds (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `windows/amd64`, `CGO_ENABLED=0`)
+- [ ] `docker build -f deploy/Dockerfile -t kenya-maps-ci:verify .` and `docker build -f deploy/Dockerfile.photon -t kenya-maps-photon-ci:verify .`
 
-Record reviewer, date, and commit SHA when signing off a release.
+Record reviewer, date, and commit SHA when signing off a release. Items
+that cannot be demonstrated from this repository (host state, release
+policy, CI packaging limits) are tracked in `docs/remaining-work.md`.

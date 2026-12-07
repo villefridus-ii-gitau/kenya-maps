@@ -177,6 +177,7 @@ test and the remaining data and operational requirements.
 | [SDK guides](docs/sdks.md) | Go, TypeScript, Python, and MapLibre GL + PMTiles frontend setup |
 | [Architecture decisions](docs/adr/README.md) | Recorded design decisions and invariants |
 | [Release gate checklist](docs/audit-checklists/RELEASE_GATE.md) | Pre-release security and operational verification checklist |
+| [Remaining work](docs/remaining-work.md) | Everything not yet done (CI/packaging gaps, data‑quality work, host‑evidence gates) and known limitations by design |
 
 ## Verify source changes
 

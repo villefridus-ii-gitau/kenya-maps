@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   go:
     runs-on: ubuntu-latest
@@ -26,9 +30,14 @@ jobs:
           cache: false
       - run: go mod verify
       - run: go mod tidy -diff
+      - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race -cover ./...
       - run: go build ./...
+      - if: matrix.go == '1.27.x'
+        run: go test -run '^$' -bench . -benchtime 100x .
+      - if: matrix.go == '1.27.x'
+        run: go test -run '^$' -fuzz '^FuzzDecodePolyline6$' -fuzztime 30s .
       - if: matrix.go == '1.27.x'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
@@ -40,12 +49,16 @@ jobs:
         include:
           - os: linux
             arch: amd64
+            ext: ''
           - os: linux
             arch: arm64
+            ext: ''
           - os: darwin
             arch: arm64
+            ext: ''
           - os: windows
             arch: amd64
+            ext: '.exe'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -55,6 +68,11 @@ jobs:
           go-version: '1.27.x'
           cache: false
       - run: go build ./...
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+      - run: go build -trimpath -o dist/kenya-maps-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }} ./cmd/kenya-maps
         env:
           CGO_ENABLED: '0'
           GOOS: ${{ matrix.os }}
@@ -73,11 +91,17 @@ jobs:
       - run: PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
       - run: python3 -m unittest discover -s scripts -p 'test_verify_kenya_quality.py' -v
       - run: python3 -m json.tool docs/openapi.json >/dev/null
+      - run: python3 -m pip install build
+      - run: python3 -m build sdk/python --outdir dist/python
+      - run: python3 -m pip install --force-reinstall dist/python/*.whl
+      - run: python3 -c "import kenya_maps; c = kenya_maps.KenyaMapsClient('https://maps.example.org', 'x' * 40); assert kenya_maps.normalize_profile('car') == 'auto'; print('wheel smoke OK', kenya_maps.__file__)"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           package-manager-cache: false
       - run: node --test sdk/typescript/index.test.ts
+      - run: npm pack --dry-run
+        working-directory: sdk/typescript
 
   infra:
     runs-on: ubuntu-latest
@@ -89,3 +113,6 @@ jobs:
       - run: bash -n scripts/build-release.sh && sh -n deploy/build-timezones.sh
       - run: python3 -m json.tool deploy/style.json >/dev/null
       - run: docker compose --env-file deploy/.env.example -f deploy/compose.yaml --profile search config --quiet
+      - run: docker build -f deploy/Dockerfile -t kenya-maps-ci:verify .
+      - run: docker run --rm kenya-maps-ci:verify version
+      - run: docker build -f deploy/Dockerfile.photon -t kenya-maps-photon-ci:verify .
